@@ -1,0 +1,967 @@
+import { useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, updateProfile, User } from 'firebase/auth';
+import {
+  collection,
+  limit,
+  onSnapshot,
+  query,
+  where,
+} from 'firebase/firestore';
+import { AlertCircle, Mail } from 'lucide-react';
+import { AdminPanel } from './components/AdminPanel';
+import { AuthModal } from './components/AuthModal';
+import { BannerSection } from './components/BannerSection';
+import { CategoryFilterBar } from './components/CategoryFilterBar';
+import { CheckoutPage } from './components/CheckoutPage';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { AppView, Header } from './components/Header';
+import { OrderHistoryList } from './components/OrderHistoryList';
+import { PolicyKey, PolicyModal } from './components/PolicyModal';
+import { ProductCard } from './components/ProductCard';
+import { ProductQuickViewModal } from './components/ProductQuickViewModal';
+import { ShoppingBagDrawer } from './components/ShoppingBagDrawer';
+import { SizeSelectModal } from './components/SizeSelectModal';
+import { SortBar } from './components/SortBar';
+import { TrustStrip } from './components/TrustStrip';
+import { WishlistDrawer } from './components/WishlistDrawer';
+import {
+  auth,
+  buildFirestoreErrorInfo,
+  db,
+  isAdminUser,
+  OperationType,
+  testConnection,
+} from './firebase';
+import {
+  Banner,
+  CartItem,
+  Category,
+  Coupon,
+  DressSize,
+  Product,
+  SortOption,
+} from './types';
+
+const BAG_STORAGE_KEY = 'kaju_collection_bag_v1';
+const WISHLIST_STORAGE_KEY = 'kaju_collection_wishlist_v1';
+
+function StorefrontApp() {
+  const [currentView, setCurrentView] = useState<AppView>(() =>
+    window.location.hash === '#admin'
+      ? 'admin'
+      : window.location.hash === '#orders'
+        ? 'orders'
+        : window.location.hash === '#checkout'
+          ? 'checkout'
+          : 'storefront'
+  );
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [, setProfileVersion] = useState(0);
+
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [bagOpen, setBagOpen] = useState(false);
+  const [wishlistOpen, setWishlistOpen] = useState(false);
+  const [quickViewProduct, setQuickViewProduct] = useState<Product | null>(
+    null
+  );
+  const [sizePromptState, setSizePromptState] = useState<{
+    product: Product;
+    fromWishlist?: boolean;
+  } | null>(null);
+
+  const [banners, setBanners] = useState<Banner[]>([]);
+  const [allBanners, setAllBanners] = useState<Banner[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [coupons, setCoupons] = useState<Coupon[]>([]);
+
+  const [bannersLoading, setBannersLoading] = useState(true);
+  const [productsLoading, setProductsLoading] = useState(true);
+  const [firestorePermissionNotice, setFirestorePermissionNotice] = useState<
+    string | null
+  >(null);
+
+  const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [sortBy, setSortBy] = useState<SortOption>('relevance');
+  const [footerLogoFailed, setFooterLogoFailed] = useState(false);
+  const [activePolicy, setActivePolicy] = useState<PolicyKey | null>(null);
+
+  const [bagItems, setBagItems] = useState<CartItem[]>(() => {
+    try {
+      const saved = window.localStorage.getItem(BAG_STORAGE_KEY);
+      if (!saved) return [];
+      const parsed = JSON.parse(saved);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [wishlistItems, setWishlistItems] = useState<Product[]>(() => {
+    try {
+      const saved = window.localStorage.getItem(WISHLIST_STORAGE_KEY);
+      if (!saved) return [];
+      const parsed = JSON.parse(saved);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const adminStatus = isAdminUser(user);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(BAG_STORAGE_KEY, JSON.stringify(bagItems));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [bagItems]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        WISHLIST_STORAGE_KEY,
+        JSON.stringify(wishlistItems)
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, [wishlistItems]);
+
+  useEffect(() => {
+    testConnection();
+    const unsubAuth = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+
+      if (nextUser) {
+        const googleProvider = nextUser.providerData.find(
+          (p) => p.providerId === 'google.com'
+        );
+        const importedPhoto = googleProvider?.photoURL?.trim();
+        const importedName = googleProvider?.displayName?.trim();
+        if (
+          (importedPhoto && !nextUser.photoURL) ||
+          (importedName && !nextUser.displayName)
+        ) {
+          updateProfile(nextUser, {
+            ...(importedPhoto && !nextUser.photoURL
+              ? { photoURL: importedPhoto }
+              : {}),
+            ...(importedName && !nextUser.displayName
+              ? { displayName: importedName }
+              : {}),
+          })
+            .then(() => setProfileVersion((v) => v + 1))
+            .catch(() => {});
+        }
+      }
+    });
+    return unsubAuth;
+  }, []);
+
+  useEffect(() => {
+    const handleHashChange = () => {
+      setCurrentView(
+        window.location.hash === '#admin'
+          ? 'admin'
+          : window.location.hash === '#orders'
+            ? 'orders'
+            : window.location.hash === '#checkout'
+              ? 'checkout'
+              : 'storefront'
+      );
+    };
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
+  }, []);
+
+  // Subscribe to active banners (where active == true)
+  useEffect(() => {
+    const activeBannersQuery = query(
+      collection(db, 'banners'),
+      where('active', '==', true),
+      limit(20)
+    );
+    const unsub = onSnapshot(
+      activeBannersQuery,
+      (snap) => {
+        const list: Banner[] = snap.docs.map((d) => {
+          const data = d.data();
+          const imageUrls = Array.isArray(data.imageUrls)
+            ? data.imageUrls.map(String).filter(Boolean).slice(0, 4)
+            : undefined;
+          return {
+            id: d.id,
+            title: String(data.title || ''),
+            imageUrl: String(data.imageUrl || imageUrls?.[0] || ''),
+            imageUrls,
+            targetCategory: String(data.targetCategory || 'all'),
+            active: Boolean(data.active),
+            createdAt: data.createdAt,
+          };
+        });
+        setBanners(list);
+        setBannersLoading(false);
+      },
+      (err) => {
+        console.error(
+          'Firestore Error: ',
+          JSON.stringify(
+            buildFirestoreErrorInfo(err, OperationType.LIST, 'banners')
+          )
+        );
+        setBannersLoading(false);
+        setFirestorePermissionNotice(
+          'Unable to load Firestore collections. Verify your Firestore security rules allow public reads on categories, banners, products, and coupons.'
+        );
+      }
+    );
+    return unsub;
+  }, []);
+
+  // Subscribe to all banners when Admin is logged in
+  useEffect(() => {
+    if (!authReady || !adminStatus) {
+      setAllBanners([]);
+      return;
+    }
+    const q = query(collection(db, 'banners'), limit(50));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setAllBanners(
+          snap.docs.map((d) => {
+            const data = d.data();
+            const imageUrls = Array.isArray(data.imageUrls)
+              ? data.imageUrls.map(String).filter(Boolean).slice(0, 4)
+              : undefined;
+            return {
+              id: d.id,
+              title: String(data.title || ''),
+              imageUrl: String(data.imageUrl || imageUrls?.[0] || ''),
+              imageUrls,
+              targetCategory: String(data.targetCategory || 'all'),
+              active: Boolean(data.active),
+              createdAt: data.createdAt,
+            };
+          })
+        );
+      },
+      (err) => {
+        console.error(
+          'Firestore Error: ',
+          JSON.stringify(
+            buildFirestoreErrorInfo(err, OperationType.LIST, 'banners')
+          )
+        );
+      }
+    );
+    return unsub;
+  }, [authReady, adminStatus]);
+
+  // Subscribe to categories
+  useEffect(() => {
+    const q = query(collection(db, 'categories'), limit(50));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setCategories(
+          snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              name: String(data.name || ''),
+              imageUrl: String(data.imageUrl || ''),
+              createdAt: data.createdAt,
+            };
+          })
+        );
+      },
+      (err) => {
+        console.error(
+          'Firestore Error: ',
+          JSON.stringify(
+            buildFirestoreErrorInfo(err, OperationType.LIST, 'categories')
+          )
+        );
+      }
+    );
+    return unsub;
+  }, []);
+
+  // Subscribe to products
+  useEffect(() => {
+    const q = query(collection(db, 'products'), limit(100));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setProducts(
+          snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              category: String(data.category || ''),
+              title: String(data.title || ''),
+              originalPrice: Number(data.originalPrice) || 0,
+              offerPrice: Number(data.offerPrice) || 0,
+              rating: Number(data.rating) || 0,
+              imageUrl: String(data.imageUrl || ''),
+              imageUrls: Array.isArray(data.imageUrls)
+                ? data.imageUrls.map(String).filter(Boolean).slice(0, 4)
+                : undefined,
+              description: data.description
+                ? String(data.description)
+                : undefined,
+              fabric: data.fabric ? String(data.fabric) : undefined,
+              reviewCount:
+                typeof data.reviewCount === 'number'
+                  ? data.reviewCount
+                  : undefined,
+              createdAt: data.createdAt,
+            };
+          })
+        );
+        setProductsLoading(false);
+      },
+      (err) => {
+        console.error(
+          'Firestore Error: ',
+          JSON.stringify(
+            buildFirestoreErrorInfo(err, OperationType.LIST, 'products')
+          )
+        );
+        setProductsLoading(false);
+      }
+    );
+    return unsub;
+  }, []);
+
+  // Subscribe to coupons
+  useEffect(() => {
+    const q = query(collection(db, 'coupons'), limit(50));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setCoupons(
+          snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              code: String(data.code || ''),
+              discountPercent: Number(data.discountPercent) || 0,
+              applicableCategory: String(data.applicableCategory || 'all'),
+              createdAt: data.createdAt,
+            };
+          })
+        );
+      },
+      (err) => {
+        console.error(
+          'Firestore Error: ',
+          JSON.stringify(
+            buildFirestoreErrorInfo(err, OperationType.LIST, 'coupons')
+          )
+        );
+      }
+    );
+    return unsub;
+  }, []);
+
+  const displayedProducts = useMemo(() => {
+    let list = [...products];
+
+    if (selectedCategory.trim().toLowerCase() !== 'all') {
+      const target = selectedCategory.trim().toLowerCase();
+      list = list.filter((p) => p.category.trim().toLowerCase() === target);
+    }
+
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      list = list.filter(
+        (p) =>
+          p.title.toLowerCase().includes(q) ||
+          p.category.toLowerCase().includes(q) ||
+          (p.fabric && p.fabric.toLowerCase().includes(q))
+      );
+    }
+
+    if (sortBy === 'price_asc') {
+      list.sort((a, b) => a.offerPrice - b.offerPrice);
+    } else if (sortBy === 'price_desc') {
+      list.sort((a, b) => b.offerPrice - a.offerPrice);
+    } else if (sortBy === 'top_rated') {
+      list = list
+        .filter((p) => Number(p.rating) >= 4.0)
+        .sort((a, b) => Number(b.rating) - Number(a.rating));
+    }
+
+    return list;
+  }, [products, selectedCategory, searchQuery, sortBy]);
+
+  const wishlistIds = useMemo(
+    () => new Set(wishlistItems.map((item) => item.id)),
+    [wishlistItems]
+  );
+
+  const bagCount = useMemo(
+    () => bagItems.reduce((sum, item) => sum + item.quantity, 0),
+    [bagItems]
+  );
+
+  const handleNavigate = (view: AppView) => {
+    setCurrentView(view);
+    window.location.hash =
+      view === 'admin'
+        ? '#admin'
+        : view === 'orders'
+          ? '#orders'
+          : view === 'checkout'
+            ? '#checkout'
+            : '';
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleBannerCategoryClick = (category: string) => {
+    setSelectedCategory(category || 'all');
+    const catalogEl = document.getElementById('dress-catalog');
+    if (catalogEl) {
+      catalogEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  const handleAddToBag = (product: Product, size: DressSize) => {
+    const key = `${product.id}_${size}`;
+    setBagItems((prev) => {
+      const existing = prev.find((item) => item.key === key);
+      if (existing) {
+        return prev.map((item) =>
+          item.key === key ? { ...item, quantity: item.quantity + 1 } : item
+        );
+      }
+      return [...prev, { key, product, size, quantity: 1 }];
+    });
+  };
+
+  const handleAddAndGoToCheckout = (product: Product, size: DressSize) => {
+    handleAddToBag(product, size);
+    setQuickViewProduct(null);
+    setWishlistOpen(false);
+    setBagOpen(false);
+    setSizePromptState(null);
+    handleNavigate('checkout');
+  };
+
+  const handleConfirmSizePrompt = (product: Product, size: DressSize) => {
+    const fromWishlist = Boolean(sizePromptState?.fromWishlist);
+    if (fromWishlist) {
+      setWishlistItems((prev) => prev.filter((item) => item.id !== product.id));
+    }
+    handleAddAndGoToCheckout(product, size);
+  };
+
+  const handleToggleWishlist = (product: Product) => {
+    setWishlistItems((prev) => {
+      const exists = prev.some((item) => item.id === product.id);
+      if (exists) {
+        return prev.filter((item) => item.id !== product.id);
+      }
+      return [product, ...prev];
+    });
+  };
+
+  const handleMoveWishlistToBag = (product: Product, size: DressSize) => {
+    setWishlistItems((prev) => prev.filter((item) => item.id !== product.id));
+    handleAddAndGoToCheckout(product, size);
+  };
+
+  const handleUpdateQuantity = (key: string, delta: number) => {
+    setBagItems((prev) =>
+      prev
+        .map((item) =>
+          item.key === key
+            ? { ...item, quantity: item.quantity + delta }
+            : item
+        )
+        .filter((item) => item.quantity > 0)
+    );
+  };
+
+  const handleRemoveItem = (key: string) => {
+    setBagItems((prev) => prev.filter((item) => item.key !== key));
+  };
+
+  const handleResetFilters = () => {
+    setSelectedCategory('all');
+    setSearchQuery('');
+    setSortBy('relevance');
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#F5F5F7] text-[#1F2937]">
+      <Header
+        currentView={currentView}
+        onNavigate={handleNavigate}
+        user={user}
+        isAdmin={adminStatus}
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        wishlistCount={wishlistItems.length}
+        bagCount={bagCount}
+        onOpenAuth={() => setAuthModalOpen(true)}
+        onOpenWishlist={() => setWishlistOpen(true)}
+        onOpenBag={() => setBagOpen(true)}
+      />
+
+      {currentView === 'storefront' && (
+        <CategoryFilterBar
+          categories={categories}
+          selectedCategory={selectedCategory}
+          onSelectCategory={setSelectedCategory}
+        />
+      )}
+
+      {firestorePermissionNotice && (
+        <div className="max-w-7xl mx-auto w-full px-3 sm:px-6 lg:px-8 pt-4">
+          <div className="flex items-start gap-2.5 bg-amber-50 border border-amber-200 text-amber-900 rounded-lg px-4 py-3 text-xs sm:text-sm">
+            <AlertCircle
+              className="w-4 h-4 shrink-0 mt-0.5"
+              aria-hidden="true"
+            />
+            <span>{firestorePermissionNotice}</span>
+          </div>
+        </div>
+      )}
+
+      <main className="flex-1">
+        {currentView === 'admin' ? (
+          <AdminPanel
+            user={user}
+            authReady={authReady}
+            categories={categories}
+            banners={allBanners.length > 0 ? allBanners : banners}
+            products={products}
+            coupons={coupons}
+            onBackToStore={() => handleNavigate('storefront')}
+          />
+        ) : currentView === 'checkout' ? (
+          <CheckoutPage
+            user={user}
+            items={bagItems}
+            coupons={coupons}
+            onUpdateQuantity={handleUpdateQuantity}
+            onRemoveItem={handleRemoveItem}
+            onClearBag={() => setBagItems([])}
+            onBackToStore={() => handleNavigate('storefront')}
+            onViewOrders={() => handleNavigate('orders')}
+          />
+        ) : currentView === 'orders' ? (
+          <section className="max-w-4xl mx-auto px-3 sm:px-6 lg:px-8 py-8 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-200 pb-4">
+              <div>
+                <h1 className="text-2xl sm:text-3xl font-extrabold text-gray-900">
+                  My Order History
+                </h1>
+                <p className="text-xs sm:text-sm text-gray-500 mt-0.5">
+                  {user
+                    ? `Lifetime orders for ${user.email}`
+                    : 'View orders on this device or sign in for lifetime history'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleNavigate('storefront')}
+                className="px-4 py-2 text-xs sm:text-sm font-semibold text-[#9f2089] border border-[#9f2089] hover:bg-[#fdf2fa] rounded-md w-fit cursor-pointer"
+              >
+                Continue Shopping
+              </button>
+            </div>
+            <OrderHistoryList
+              user={user}
+              onRequestLogin={() => setAuthModalOpen(true)}
+              onStartShopping={() => handleNavigate('storefront')}
+            />
+          </section>
+        ) : (
+          <>
+            <BannerSection
+              banners={banners}
+              loading={bannersLoading}
+              onSelectCategory={handleBannerCategoryClick}
+            />
+
+            <TrustStrip />
+
+            <div id="dress-catalog" className="scroll-mt-20">
+              <SortBar
+                selectedCategory={selectedCategory}
+                searchQuery={searchQuery}
+                sortBy={sortBy}
+                onSortChange={setSortBy}
+                resultCount={displayedProducts.length}
+                onResetFilters={handleResetFilters}
+              />
+
+              <section
+                aria-label="Women's dresses"
+                className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pb-14"
+              >
+                {productsLoading ? (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4">
+                    {Array.from({ length: 5 }).map((_, idx) => (
+                      <div
+                        key={idx}
+                        className="bg-white border border-gray-200 rounded-xl overflow-hidden animate-pulse"
+                      >
+                        <div className="aspect-[3/4] bg-gray-200" />
+                        <div className="p-3.5 space-y-2.5">
+                          <div className="h-3.5 w-3/4 bg-gray-200 rounded" />
+                          <div className="h-4 w-1/2 bg-gray-200 rounded" />
+                          <div className="h-9 w-full bg-gray-200 rounded" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : displayedProducts.length === 0 ? (
+                  <div className="bg-white border border-gray-200 rounded-xl p-10 sm:p-14 text-center space-y-3">
+                    <h3 className="text-xl sm:text-2xl font-bold text-gray-900">
+                      {searchQuery.trim()
+                        ? `No dresses matched "${searchQuery.trim()}"`
+                        : selectedCategory === 'all'
+                          ? 'Collection Coming Soon'
+                          : `No dresses found in "${selectedCategory}"`}
+                    </h3>
+                    <p className="text-sm text-gray-500 max-w-md mx-auto">
+                      {searchQuery.trim() || selectedCategory !== 'all' || sortBy === 'top_rated'
+                        ? 'Try clearing your search or filter to explore all women’s dresses.'
+                        : 'Our newest dresses are being curated. Sign in as the store administrator to add categories and dresses.'}
+                    </p>
+                    {(searchQuery.trim() ||
+                      selectedCategory !== 'all' ||
+                      sortBy !== 'relevance') && (
+                      <button
+                        type="button"
+                        onClick={handleResetFilters}
+                        className="mt-2 px-5 py-2.5 text-sm font-bold text-white bg-[#9f2089] hover:bg-[#821970] rounded-md transition-colors cursor-pointer"
+                      >
+                        Show All Dresses
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4">
+                    {displayedProducts.map((product) => (
+                      <ProductCard
+                        key={product.id}
+                        product={product}
+                        isWishlisted={wishlistIds.has(product.id)}
+                        onToggleWishlist={handleToggleWishlist}
+                        onAddToBag={handleAddAndGoToCheckout}
+                        onRequestSize={(p) =>
+                          setSizePromptState({ product: p })
+                        }
+                        onQuickView={setQuickViewProduct}
+                      />
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+          </>
+        )}
+      </main>
+
+      <footer className="border-t border-gray-200 bg-white pt-10 pb-7">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8 pb-8 border-b border-gray-200">
+            {/* Brand & Customer Care */}
+            <div className="space-y-3">
+              <button
+                type="button"
+                onClick={() => {
+                  handleResetFilters();
+                  handleNavigate('storefront');
+                }}
+                className="text-lg font-extrabold tracking-tight text-[#9f2089] cursor-pointer text-left"
+              >
+                KAJU COLLECTION
+              </button>
+              <p className="text-xs text-gray-600 leading-relaxed">
+                Curated women&apos;s ethnic and western wear delivered across
+                India with transparent pricing, Cash on Delivery, and UPI
+                checkout.
+              </p>
+              <div className="space-y-1.5 pt-1 text-xs text-gray-600">
+                <a
+                  href="mailto:kajucollection0@gmail.com"
+                  className="flex items-center gap-2 text-gray-700 hover:text-[#9f2089] transition-colors break-all"
+                >
+                  <Mail className="w-3.5 h-3.5 text-[#9f2089] shrink-0" aria-hidden="true" />
+                  <span>kajucollection0@gmail.com</span>
+                </a>
+                <p className="text-[11px] text-gray-500">
+                  Customer Support: Mon – Sat, 10:00 AM – 7:00 PM IST
+                </p>
+              </div>
+            </div>
+
+            {/* Quick Shop & Account Links */}
+            <div className="space-y-3">
+              <h3 className="text-sm font-bold text-gray-900">
+                Shop &amp; Account
+              </h3>
+              <ul className="space-y-2 text-xs text-gray-600">
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleResetFilters();
+                      handleNavigate('storefront');
+                    }}
+                    className="hover:text-[#9f2089] hover:underline transition-colors cursor-pointer"
+                  >
+                    All Women&apos;s Dresses
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => setAuthModalOpen(true)}
+                    className="hover:text-[#9f2089] hover:underline transition-colors cursor-pointer"
+                  >
+                    My Account
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => handleNavigate('orders')}
+                    className="hover:text-[#9f2089] hover:underline transition-colors cursor-pointer"
+                  >
+                    My Orders &amp; Tracking
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => setWishlistOpen(true)}
+                    className="hover:text-[#9f2089] hover:underline transition-colors cursor-pointer"
+                  >
+                    Saved Wishlist
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => setBagOpen(true)}
+                    className="hover:text-[#9f2089] hover:underline transition-colors cursor-pointer"
+                  >
+                    Shopping Cart
+                  </button>
+                </li>
+              </ul>
+            </div>
+
+            {/* Legal & Store Policies */}
+            <div className="space-y-3">
+              <h3 className="text-sm font-bold text-gray-900">
+                Customer Policies
+              </h3>
+              <ul className="space-y-2 text-xs text-gray-600">
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => setActivePolicy('privacy')}
+                    className="hover:text-[#9f2089] hover:underline transition-colors cursor-pointer"
+                  >
+                    Privacy Policy
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => setActivePolicy('terms')}
+                    className="hover:text-[#9f2089] hover:underline transition-colors cursor-pointer"
+                  >
+                    Terms &amp; Conditions
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => setActivePolicy('returns')}
+                    className="hover:text-[#9f2089] hover:underline transition-colors cursor-pointer"
+                  >
+                    Return, Refund &amp; Exchange Policy
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => setActivePolicy('shipping')}
+                    className="hover:text-[#9f2089] hover:underline transition-colors cursor-pointer"
+                  >
+                    Shipping &amp; Delivery Policy
+                  </button>
+                </li>
+              </ul>
+            </div>
+
+            {/* Payments & Delivery Promise */}
+            <div className="space-y-3">
+              <h3 className="text-sm font-bold text-gray-900">
+                Payments &amp; Assurance
+              </h3>
+              <ul className="space-y-2 text-xs text-gray-600">
+                <li>Cash on Delivery (COD) Available</li>
+                <li>Instant UPI Payments Accepted</li>
+                <li>Free Delivery Across All India PIN Codes</li>
+                <li>7-Day Easy Returns &amp; Size Exchanges</li>
+                <li>Quality-Checked Apparel Dispatch</li>
+              </ul>
+            </div>
+          </div>
+
+          {/* Bottom Copyright & Inline Policy Strip */}
+          <div className="pt-5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-gray-500">
+            <span>
+              © {new Date().getFullYear()} KAJU COLLECTION. All rights reserved.
+            </span>
+            <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
+              <button
+                type="button"
+                onClick={() => setActivePolicy('privacy')}
+                className="hover:text-[#9f2089] hover:underline cursor-pointer"
+              >
+                Privacy Policy
+              </button>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={() => setActivePolicy('terms')}
+                className="hover:text-[#9f2089] hover:underline cursor-pointer"
+              >
+                Terms &amp; Conditions
+              </button>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={() => setActivePolicy('returns')}
+                className="hover:text-[#9f2089] hover:underline cursor-pointer"
+              >
+                Returns
+              </button>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={() => setActivePolicy('shipping')}
+                className="hover:text-[#9f2089] hover:underline cursor-pointer"
+              >
+                Shipping
+              </button>
+            </div>
+          </div>
+
+          {/* Bottom Developer Attribution */}
+          <div className="mt-5 pt-4 border-t border-gray-100 flex items-center justify-center">
+            <div className="inline-flex items-center gap-1.5 text-xs text-gray-500">
+              <span>Developed by</span>
+              <a
+                href="https://codeweavetechnology.blogspot.com/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="group inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-semibold text-gray-700 hover:text-[#9f2089] hover:bg-[#fdf2fa] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089]"
+              >
+                {!footerLogoFailed ? (
+                  <img
+                    src="https://i.postimg.cc/XY6j7ScQ/Chat-GPTImage-Jun1202609-32-48PM.png"
+                    alt="Codeweave Technology logo"
+                    referrerPolicy="no-referrer"
+                    onError={() => setFooterLogoFailed(true)}
+                    className="w-5 h-5 rounded-full object-cover border border-gray-200 group-hover:border-[#f2c6ea] shrink-0 transition-colors"
+                  />
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    className="w-5 h-5 rounded-full bg-[#fdf2fa] border border-[#f2c6ea] text-[#9f2089] text-[9px] font-bold flex items-center justify-center shrink-0"
+                  >
+                    CT
+                  </span>
+                )}
+                <span>Codeweave Technology</span>
+              </a>
+            </div>
+          </div>
+        </div>
+      </footer>
+
+      <AuthModal
+        isOpen={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        user={user}
+        initialTab="auth"
+        onOpenAdminPanel={() => handleNavigate('admin')}
+        onProfileUpdated={() => setProfileVersion((v) => v + 1)}
+      />
+
+      <ProductQuickViewModal
+        product={quickViewProduct}
+        isWishlisted={
+          quickViewProduct ? wishlistIds.has(quickViewProduct.id) : false
+        }
+        onClose={() => setQuickViewProduct(null)}
+        onToggleWishlist={handleToggleWishlist}
+        onAddToBag={handleAddAndGoToCheckout}
+        onBuyNow={handleAddAndGoToCheckout}
+      />
+
+      <WishlistDrawer
+        isOpen={wishlistOpen}
+        onClose={() => setWishlistOpen(false)}
+        items={wishlistItems}
+        onRemoveFromWishlist={(id) =>
+          setWishlistItems((prev) => prev.filter((item) => item.id !== id))
+        }
+        onMoveToBag={handleMoveWishlistToBag}
+        onRequestSize={(p) =>
+          setSizePromptState({ product: p, fromWishlist: true })
+        }
+      />
+
+      <ShoppingBagDrawer
+        isOpen={bagOpen}
+        onClose={() => setBagOpen(false)}
+        items={bagItems}
+        onUpdateQuantity={handleUpdateQuantity}
+        onRemoveItem={handleRemoveItem}
+        onProceedToCheckout={() => {
+          setBagOpen(false);
+          handleNavigate('checkout');
+        }}
+      />
+
+      <SizeSelectModal
+        product={sizePromptState?.product ?? null}
+        onClose={() => setSizePromptState(null)}
+        onConfirmSize={handleConfirmSizePrompt}
+      />
+
+      <PolicyModal
+        activePolicy={activePolicy}
+        onSelectPolicy={setActivePolicy}
+        onClose={() => setActivePolicy(null)}
+      />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <StorefrontApp />
+    </ErrorBoundary>
+  );
+}

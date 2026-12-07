@@ -1,0 +1,6 @@
+{
+  "name": "KAJU COLLECTION",
+  "description": "Women's boutique dress store featuring curated ethnic wear, festive silhouettes, and modern dresses.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,2349 @@
+import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react';
+import {
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signOut,
+  User,
+} from 'firebase/auth';
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  updateDoc,
+} from 'firebase/firestore';
+import {
+  CheckCircle2,
+  Clock,
+  FolderPlus,
+  Image as ImageIcon,
+  Lock,
+  Package,
+  Pencil,
+  Plus,
+  ShieldAlert,
+  Sparkles,
+  Store,
+  Tag,
+  Trash2,
+  Truck,
+  Upload,
+  X,
+} from 'lucide-react';
+import {
+  ADMIN_EMAIL,
+  auth,
+  buildFirestoreErrorInfo,
+  db,
+  isAdminUser,
+  OperationType,
+} from '../firebase';
+import {
+  Banner,
+  Category,
+  Coupon,
+  Order,
+  OrderStatus,
+  PaymentMode,
+  Product,
+} from '../types';
+import {
+  calculateDiscountPercent,
+  compressImageFileToDataUrl,
+  formatINR,
+  formatOrderDisplayId,
+  getBannerImages,
+  getProductImages,
+} from '../utils/format';
+import { ResilientImage } from './ResilientImage';
+
+type AdminSection = 'orders' | 'edit_store';
+type EditStoreTab = 'products' | 'categories' | 'banners' | 'coupons';
+
+interface AdminPanelProps {
+  user: User | null;
+  authReady: boolean;
+  categories: Category[];
+  banners: Banner[];
+  products: Product[];
+  coupons: Coupon[];
+  onBackToStore: () => void;
+}
+
+export function AdminPanel({
+  user,
+  authReady,
+  categories,
+  banners,
+  products,
+  coupons,
+  onBackToStore,
+}: AdminPanelProps) {
+  const [adminSection, setAdminSection] = useState<AdminSection>('orders');
+  const [activeTab, setActiveTab] = useState<EditStoreTab>('products');
+  const [statusMessage, setStatusMessage] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  // Inline Login form if user is not signed in
+  const [loginEmail, setLoginEmail] = useState(ADMIN_EMAIL);
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginLoading, setLoginLoading] = useState(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [resetEmailSent, setResetEmailSent] = useState<string | null>(null);
+
+  // Section 1: Add / Edit Category
+  const [editingCategoryId, setEditingCategoryId] = useState<string | null>(
+    null
+  );
+  const [catName, setCatName] = useState('');
+  const [catImageUrl, setCatImageUrl] = useState('');
+  const [uploadingCategoryImage, setUploadingCategoryImage] = useState(false);
+  const catFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [savingCat, setSavingCat] = useState(false);
+
+  // Section 2: Add / Edit Promotional Banner
+  const [editingBannerId, setEditingBannerId] = useState<string | null>(null);
+  const [bannerTitle, setBannerTitle] = useState('');
+  const [bannerImageUrl, setBannerImageUrl] = useState('');
+  const [bannerImages, setBannerImages] = useState<string[]>([]);
+  const [uploadingBannerImages, setUploadingBannerImages] = useState(false);
+  const bannerFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [bannerTargetCategory, setBannerTargetCategory] = useState('all');
+  const [bannerActive, setBannerActive] = useState(true);
+  const [savingBanner, setSavingBanner] = useState(false);
+
+  // Section 3: Add / Edit Dress Product
+  const [editingProductId, setEditingProductId] = useState<string | null>(null);
+  const [prodCategory, setProdCategory] = useState('');
+  const [prodTitle, setProdTitle] = useState('');
+  const [prodOriginalPrice, setProdOriginalPrice] = useState('');
+  const [prodOfferPrice, setProdOfferPrice] = useState('');
+  const [prodRating, setProdRating] = useState('4.5');
+  const [prodImageUrl, setProdImageUrl] = useState('');
+  const [prodImages, setProdImages] = useState<string[]>([]);
+  const [uploadingImages, setUploadingImages] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [prodFabric, setProdFabric] = useState('');
+  const [prodDescription, setProdDescription] = useState('');
+  const [savingProduct, setSavingProduct] = useState(false);
+
+  // Section 4: Add Coupon
+  const [couponCode, setCouponCode] = useState('');
+  const [couponDiscount, setCouponDiscount] = useState('');
+  const [couponCategory, setCouponCategory] = useState('all');
+  const [savingCoupon, setSavingCoupon] = useState(false);
+
+  // Section 5: Orders Management
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [ordersLoading, setOrdersLoading] = useState(true);
+  const [ordersError, setOrdersError] = useState<string | null>(null);
+  const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
+
+  // Starter catalog action
+  const [seeding, setSeeding] = useState(false);
+
+  const authorized = isAdminUser(user);
+
+  useEffect(() => {
+    if (!prodCategory && categories.length > 0) {
+      setProdCategory(categories[0].name);
+    }
+  }, [categories, prodCategory]);
+
+  useEffect(() => {
+    if (!authReady || !authorized) {
+      setOrdersLoading(false);
+      return;
+    }
+
+    setOrdersLoading(true);
+    setOrdersError(null);
+    const q = query(
+      collection(db, 'orders'),
+      orderBy('createdAt', 'desc'),
+      limit(100)
+    );
+
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const list: Order[] = snapshot.docs.map((docSnap) => {
+          const data = docSnap.data();
+          const paymentMode: PaymentMode =
+            data.paymentMode === 'Pay Online via UPI'
+              ? 'Pay Online via UPI'
+              : data.paymentMode === 'UPI'
+                ? 'UPI'
+                : 'Cash on Delivery';
+          return {
+            id: docSnap.id,
+            customerName: String(data.customerName || ''),
+            whatsappNumber: String(data.whatsappNumber || ''),
+            address: String(data.address || ''),
+            houseStreet: data.houseStreet ? String(data.houseStreet) : undefined,
+            city: data.city ? String(data.city) : undefined,
+            state: data.state ? String(data.state) : undefined,
+            pinCode: String(data.pinCode || ''),
+            paymentMode,
+            items: Array.isArray(data.items) ? data.items : [],
+            subtotal: Number(data.subtotal) || 0,
+            discountAmount: Number(data.discountAmount) || 0,
+            couponCode: data.couponCode ? String(data.couponCode) : null,
+            totalAmount: Number(data.totalAmount) || 0,
+            status: (['Pending', 'Shipped', 'Delivered'].includes(data.status)
+              ? data.status
+              : 'Pending') as OrderStatus,
+            createdAt: data.createdAt,
+          };
+        });
+        setOrders(list);
+        setOrdersLoading(false);
+      },
+      (err) => {
+        const info = buildFirestoreErrorInfo(err, OperationType.LIST, 'orders');
+        console.error('Firestore Error: ', JSON.stringify(info));
+        setOrdersError(
+          'Permission denied reading orders. Ensure Firestore rules grant read access to kajucollection0@gmail.com.'
+        );
+        setOrdersLoading(false);
+      }
+    );
+
+    return unsubscribe;
+  }, [authReady, authorized]);
+
+  const showFeedback = (type: 'success' | 'error', text: string) => {
+    setStatusMessage({ type, text });
+    window.setTimeout(() => {
+      setStatusMessage((prev) => (prev?.text === text ? null : prev));
+    }, 4500);
+  };
+
+  const handleInlineLogin = async (e: FormEvent) => {
+    e.preventDefault();
+    setLoginError(null);
+    setResetEmailSent(null);
+    setLoginLoading(true);
+    try {
+      await signInWithEmailAndPassword(auth, loginEmail.trim(), loginPassword);
+      setLoginPassword('');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Sign-in failed.';
+      setLoginError(msg.replace('Firebase: ', ''));
+    } finally {
+      setLoginLoading(false);
+    }
+  };
+
+  const handleAdminForgotPassword = async () => {
+    setLoginError(null);
+    setResetEmailSent(null);
+    const email = loginEmail.trim();
+    if (!email) {
+      setLoginError('Please enter your administrator email address first.');
+      return;
+    }
+    setLoginLoading(true);
+    try {
+      await sendPasswordResetEmail(auth, email);
+      setResetEmailSent(
+        `Password reset email sent to ${email}. Check your inbox and spam folder.`
+      );
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to send reset email.';
+      setLoginError(msg.replace('Firebase: ', ''));
+    } finally {
+      setLoginLoading(false);
+    }
+  };
+
+  const resetCategoryForm = () => {
+    setEditingCategoryId(null);
+    setCatName('');
+    setCatImageUrl('');
+  };
+
+  const handleStartEditCategory = (cat: Category) => {
+    setEditingCategoryId(cat.id);
+    setCatName(cat.name);
+    setCatImageUrl(cat.imageUrl);
+    setAdminSection('edit_store');
+    setActiveTab('categories');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleManualCategoryImageUpload = async (
+    e: ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setUploadingCategoryImage(true);
+    try {
+      const compressed = await compressImageFileToDataUrl(file, 512, 0.82);
+      setCatImageUrl(compressed);
+      showFeedback('success', 'Category image uploaded.');
+    } catch (err) {
+      console.error(err);
+      showFeedback('error', 'Could not process the selected category image.');
+    } finally {
+      setUploadingCategoryImage(false);
+    }
+  };
+
+  const handleSaveCategory = async (e: FormEvent) => {
+    e.preventDefault();
+    const name = catName.trim();
+    const imageUrl = catImageUrl.trim();
+    if (!name || !imageUrl) {
+      showFeedback(
+        'error',
+        'Please enter a category name and add a category image (URL or upload).'
+      );
+      return;
+    }
+
+    setSavingCat(true);
+    try {
+      if (editingCategoryId) {
+        await updateDoc(doc(db, 'categories', editingCategoryId), {
+          name,
+          imageUrl,
+        });
+        resetCategoryForm();
+        showFeedback('success', `Category "${name}" updated.`);
+      } else {
+        await addDoc(collection(db, 'categories'), {
+          name,
+          imageUrl,
+          createdAt: serverTimestamp(),
+        });
+        resetCategoryForm();
+        showFeedback('success', `Category "${name}" added.`);
+      }
+    } catch (err) {
+      console.error(
+        'Firestore Error: ',
+        JSON.stringify(
+          buildFirestoreErrorInfo(
+            err,
+            editingCategoryId ? OperationType.UPDATE : OperationType.CREATE,
+            editingCategoryId
+              ? `categories/${editingCategoryId}`
+              : 'categories'
+          )
+        )
+      );
+      showFeedback(
+        'error',
+        'Could not save category. Check Firestore write permissions.'
+      );
+    } finally {
+      setSavingCat(false);
+    }
+  };
+
+  const resetBannerForm = () => {
+    setEditingBannerId(null);
+    setBannerTitle('');
+    setBannerImageUrl('');
+    setBannerImages([]);
+    setBannerTargetCategory('all');
+    setBannerActive(true);
+  };
+
+  const handleStartEditBanner = (banner: Banner) => {
+    setEditingBannerId(banner.id);
+    setBannerTitle(banner.title);
+    setBannerImages(getBannerImages(banner));
+    setBannerImageUrl('');
+    setBannerTargetCategory(banner.targetCategory || 'all');
+    setBannerActive(banner.active);
+    setAdminSection('edit_store');
+    setActiveTab('banners');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleAddBannerImageUrl = () => {
+    const trimmed = bannerImageUrl.trim();
+    if (!trimmed) return;
+    if (bannerImages.length >= 4) {
+      showFeedback('error', 'Maximum 4 images allowed per banner.');
+      return;
+    }
+    setBannerImages((prev) => [...prev, trimmed].slice(0, 4));
+    setBannerImageUrl('');
+  };
+
+  const handleManualBannerImageUpload = async (
+    e: ChangeEvent<HTMLInputElement>
+  ) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    const remainingSlots = 4 - bannerImages.length;
+    if (remainingSlots <= 0) {
+      showFeedback('error', 'Maximum 4 images allowed per banner.');
+      return;
+    }
+
+    const selectedFiles = files.slice(0, remainingSlots);
+    setUploadingBannerImages(true);
+    try {
+      const compressed = await Promise.all(
+        selectedFiles.map((file) => compressImageFileToDataUrl(file, 1280, 0.8))
+      );
+      setBannerImages((prev) => [...prev, ...compressed].slice(0, 4));
+      if (files.length > remainingSlots) {
+        showFeedback(
+          'error',
+          `Only ${remainingSlots} image slot(s) remained (max 4 per banner).`
+        );
+      } else {
+        showFeedback(
+          'success',
+          `Added ${compressed.length} banner image${compressed.length > 1 ? 's' : ''}.`
+        );
+      }
+    } catch (err) {
+      console.error(err);
+      showFeedback('error', 'Could not process one or more selected images.');
+    } finally {
+      setUploadingBannerImages(false);
+    }
+  };
+
+  const handleRemoveBannerImage = (index: number) => {
+    setBannerImages((prev) => prev.filter((_, idx) => idx !== index));
+  };
+
+  const handleSetPrimaryBannerImage = (index: number) => {
+    setBannerImages((prev) => {
+      if (index <= 0 || index >= prev.length) return prev;
+      const next = [...prev];
+      const [picked] = next.splice(index, 1);
+      return [picked, ...next];
+    });
+  };
+
+  const handleSaveBanner = async (e: FormEvent) => {
+    e.preventDefault();
+    const title = bannerTitle.trim();
+    const pendingUrl = bannerImageUrl.trim();
+    const finalImages =
+      pendingUrl && bannerImages.length < 4
+        ? [...bannerImages, pendingUrl].slice(0, 4)
+        : bannerImages.slice(0, 4);
+
+    if (!title || finalImages.length === 0) {
+      showFeedback(
+        'error',
+        'Please enter a banner title and add at least 1 banner image.'
+      );
+      return;
+    }
+
+    setSavingBanner(true);
+    try {
+      if (editingBannerId) {
+        await updateDoc(doc(db, 'banners', editingBannerId), {
+          title,
+          imageUrl: finalImages[0],
+          imageUrls: finalImages,
+          targetCategory: bannerTargetCategory || 'all',
+          active: bannerActive,
+        });
+        resetBannerForm();
+        showFeedback('success', `Banner "${title}" updated.`);
+      } else {
+        await addDoc(collection(db, 'banners'), {
+          title,
+          imageUrl: finalImages[0],
+          imageUrls: finalImages,
+          targetCategory: bannerTargetCategory || 'all',
+          active: bannerActive,
+          createdAt: serverTimestamp(),
+        });
+        resetBannerForm();
+        showFeedback('success', `Banner "${title}" saved.`);
+      }
+    } catch (err) {
+      console.error(
+        'Firestore Error: ',
+        JSON.stringify(
+          buildFirestoreErrorInfo(
+            err,
+            editingBannerId ? OperationType.UPDATE : OperationType.CREATE,
+            editingBannerId ? `banners/${editingBannerId}` : 'banners'
+          )
+        )
+      );
+      showFeedback(
+        'error',
+        'Could not save banner. Check Firestore write permissions.'
+      );
+    } finally {
+      setSavingBanner(false);
+    }
+  };
+
+  const handleToggleBannerActive = async (banner: Banner) => {
+    try {
+      await updateDoc(doc(db, 'banners', banner.id), {
+        active: !banner.active,
+      });
+      showFeedback(
+        'success',
+        `Banner "${banner.title}" marked ${!banner.active ? 'active' : 'inactive'}.`
+      );
+    } catch (err) {
+      console.error(
+        'Firestore Error: ',
+        JSON.stringify(
+          buildFirestoreErrorInfo(
+            err,
+            OperationType.UPDATE,
+            `banners/${banner.id}`
+          )
+        )
+      );
+      showFeedback('error', 'Failed to update banner visibility.');
+    }
+  };
+
+  const resetProductForm = () => {
+    setEditingProductId(null);
+    setProdTitle('');
+    setProdOriginalPrice('');
+    setProdOfferPrice('');
+    setProdRating('4.5');
+    setProdImageUrl('');
+    setProdImages([]);
+    setProdFabric('');
+    setProdDescription('');
+    setProdCategory(categories[0]?.name || '');
+  };
+
+  const handleStartEditProduct = (product: Product) => {
+    setEditingProductId(product.id);
+    setProdCategory(product.category);
+    setProdTitle(product.title);
+    setProdOriginalPrice(String(product.originalPrice));
+    setProdOfferPrice(String(product.offerPrice));
+    setProdRating(String(product.rating));
+    const existingImages = getProductImages(product);
+    setProdImages(existingImages);
+    setProdImageUrl('');
+    setProdFabric(product.fabric || '');
+    setProdDescription(product.description || '');
+    setAdminSection('edit_store');
+    setActiveTab('products');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleAddImageUrl = () => {
+    const trimmed = prodImageUrl.trim();
+    if (!trimmed) return;
+    if (prodImages.length >= 4) {
+      showFeedback('error', 'Maximum 4 images allowed per dress.');
+      return;
+    }
+    setProdImages((prev) => [...prev, trimmed].slice(0, 4));
+    setProdImageUrl('');
+  };
+
+  const handleManualImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    const remainingSlots = 4 - prodImages.length;
+    if (remainingSlots <= 0) {
+      showFeedback('error', 'Maximum 4 images allowed per dress.');
+      return;
+    }
+
+    const selectedFiles = files.slice(0, remainingSlots);
+    setUploadingImages(true);
+    try {
+      const compressed = await Promise.all(
+        selectedFiles.map((file) => compressImageFileToDataUrl(file))
+      );
+      setProdImages((prev) => [...prev, ...compressed].slice(0, 4));
+      if (files.length > remainingSlots) {
+        showFeedback(
+          'error',
+          `Only ${remainingSlots} image slot(s) remained (max 4 per dress).`
+        );
+      } else {
+        showFeedback(
+          'success',
+          `Added ${compressed.length} image${compressed.length > 1 ? 's' : ''}.`
+        );
+      }
+    } catch (err) {
+      console.error(err);
+      showFeedback('error', 'Could not process one or more selected images.');
+    } finally {
+      setUploadingImages(false);
+    }
+  };
+
+  const handleRemoveProductImage = (index: number) => {
+    setProdImages((prev) => prev.filter((_, idx) => idx !== index));
+  };
+
+  const handleSetPrimaryProductImage = (index: number) => {
+    setProdImages((prev) => {
+      if (index <= 0 || index >= prev.length) return prev;
+      const chosen = prev[index];
+      const rest = prev.filter((_, idx) => idx !== index);
+      return [chosen, ...rest];
+    });
+  };
+
+  const handleSaveProduct = async (e: FormEvent) => {
+    e.preventDefault();
+    const title = prodTitle.trim();
+    const category = prodCategory.trim();
+    const pendingUrl = prodImageUrl.trim();
+    const finalImages = [
+      ...prodImages,
+      ...(pendingUrl && prodImages.length < 4 ? [pendingUrl] : []),
+    ].slice(0, 4);
+
+    const fabric = prodFabric.trim();
+    const description = prodDescription.trim();
+    const originalPrice = Number(prodOriginalPrice);
+    const offerPrice = Number(prodOfferPrice);
+    const rating = Math.min(5, Math.max(0, Number(prodRating) || 4.5));
+
+    if (!title || !category || finalImages.length === 0) {
+      showFeedback(
+        'error',
+        'Please fill in title, category, and add at least 1 dress image.'
+      );
+      return;
+    }
+    if (
+      !Number.isFinite(originalPrice) ||
+      !Number.isFinite(offerPrice) ||
+      originalPrice <= 0 ||
+      offerPrice <= 0
+    ) {
+      showFeedback('error', 'Please enter valid positive prices.');
+      return;
+    }
+
+    setSavingProduct(true);
+    try {
+      const payload = {
+        category,
+        title,
+        originalPrice,
+        offerPrice,
+        rating,
+        imageUrl: finalImages[0],
+        imageUrls: finalImages,
+        fabric: fabric || '',
+        description: description || '',
+      };
+
+      if (editingProductId) {
+        await updateDoc(doc(db, 'products', editingProductId), payload);
+        showFeedback('success', `Dress "${title}" updated.`);
+      } else {
+        await addDoc(collection(db, 'products'), {
+          ...payload,
+          createdAt: serverTimestamp(),
+        });
+        showFeedback('success', `Dress "${title}" published to storefront.`);
+      }
+      resetProductForm();
+    } catch (err) {
+      console.error(
+        'Firestore Error: ',
+        JSON.stringify(
+          buildFirestoreErrorInfo(
+            err,
+            editingProductId ? OperationType.UPDATE : OperationType.CREATE,
+            editingProductId ? `products/${editingProductId}` : 'products'
+          )
+        )
+      );
+      showFeedback(
+        'error',
+        'Could not save dress product. Check Firestore write permissions.'
+      );
+    } finally {
+      setSavingProduct(false);
+    }
+  };
+
+  const handleAddCoupon = async (e: FormEvent) => {
+    e.preventDefault();
+    const code = couponCode.trim().toUpperCase();
+    const discountPercent = Number(couponDiscount);
+    if (
+      !code ||
+      !Number.isFinite(discountPercent) ||
+      discountPercent <= 0 ||
+      discountPercent > 95
+    ) {
+      showFeedback(
+        'error',
+        'Enter a valid coupon code and discount percentage (1–95%).'
+      );
+      return;
+    }
+
+    setSavingCoupon(true);
+    try {
+      await addDoc(collection(db, 'coupons'), {
+        code,
+        discountPercent: Math.round(discountPercent),
+        applicableCategory: couponCategory || 'all',
+        createdAt: serverTimestamp(),
+      });
+      setCouponCode('');
+      setCouponDiscount('');
+      setCouponCategory('all');
+      showFeedback('success', `Coupon "${code}" created.`);
+    } catch (err) {
+      console.error(
+        'Firestore Error: ',
+        JSON.stringify(
+          buildFirestoreErrorInfo(err, OperationType.CREATE, 'coupons')
+        )
+      );
+      showFeedback(
+        'error',
+        'Could not add coupon. Check Firestore write permissions.'
+      );
+    } finally {
+      setSavingCoupon(false);
+    }
+  };
+
+  const handleDeleteDoc = async (
+    colName: string,
+    docId: string,
+    label: string
+  ) => {
+    try {
+      await deleteDoc(doc(db, colName, docId));
+      if (colName === 'products' && editingProductId === docId) {
+        resetProductForm();
+      }
+      showFeedback('success', `Removed "${label}".`);
+    } catch (err) {
+      console.error(
+        'Firestore Error: ',
+        JSON.stringify(
+          buildFirestoreErrorInfo(
+            err,
+            OperationType.DELETE,
+            `${colName}/${docId}`
+          )
+        )
+      );
+      showFeedback('error', `Unable to delete "${label}".`);
+    }
+  };
+
+  const handleUpdateOrderStatus = async (
+    orderId: string,
+    newStatus: OrderStatus
+  ) => {
+    setUpdatingOrderId(orderId);
+    try {
+      await updateDoc(doc(db, 'orders', orderId), { status: newStatus });
+      showFeedback('success', `Order updated to ${newStatus}.`);
+    } catch (err) {
+      console.error(
+        'Firestore Error: ',
+        JSON.stringify(
+          buildFirestoreErrorInfo(
+            err,
+            OperationType.UPDATE,
+            `orders/${orderId}`
+          )
+        )
+      );
+      showFeedback('error', 'Failed to update order status.');
+    } finally {
+      setUpdatingOrderId(null);
+    }
+  };
+
+  const handleSeedStarterCatalog = async () => {
+    setSeeding(true);
+    try {
+      if (categories.length === 0) {
+        const starterCats = [
+          {
+            name: 'Kurtis & Anarkalis',
+            imageUrl:
+              '/src/assets/images/dress_ivory_anarkali_1796572506803.jpg',
+          },
+          {
+            name: 'Midi & Western',
+            imageUrl: '/src/assets/images/dress_rose_midi_1796572505063.jpg',
+          },
+          {
+            name: 'Gowns & Evening',
+            imageUrl: '/src/assets/images/dress_emerald_wrap_1796572506869.jpg',
+          },
+        ];
+        for (const c of starterCats) {
+          await addDoc(collection(db, 'categories'), {
+            ...c,
+            createdAt: serverTimestamp(),
+          });
+        }
+      }
+
+      if (banners.length === 0) {
+        await addDoc(collection(db, 'banners'), {
+          title: 'Festive Silk & Zari Edit — Up to 35% Off',
+          imageUrl:
+            '/src/assets/images/hero_festive_collection_1796572506121.jpg',
+          targetCategory: 'Kurtis & Anarkalis',
+          active: true,
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      if (products.length === 0) {
+        const starterProducts = [
+          {
+            category: 'Kurtis & Anarkalis',
+            title: 'Ivory Chanderi Zari Anarkali Gown',
+            originalPrice: 2999,
+            offerPrice: 1899,
+            rating: 4.6,
+            fabric: 'Pure Chanderi Silk Blend with Cotton Lining',
+            description:
+              'Flared floor-length ivory Anarkali dress finished with delicate antique gold zari neckline and sleeve borders. Breathable inner lining ensures all-day festive comfort.',
+            imageUrl:
+              '/src/assets/images/dress_ivory_anarkali_1796572506803.jpg',
+          },
+          {
+            category: 'Midi & Western',
+            title: 'Dusty Rose Pleated Chiffon Midi Dress',
+            originalPrice: 2199,
+            offerPrice: 1399,
+            rating: 4.4,
+            fabric: 'Lightweight Georgette Chiffon',
+            description:
+              'Knife-pleated dusty rose midi dress featuring puff sleeves and a sculpted waistband for brunches, day outings, and effortless occasion wear.',
+            imageUrl: '/src/assets/images/dress_rose_midi_1796572505063.jpg',
+          },
+          {
+            category: 'Gowns & Evening',
+            title: 'Emerald Crepe Tailored Wrap Dress',
+            originalPrice: 2499,
+            offerPrice: 1599,
+            rating: 4.5,
+            fabric: 'Premium Matte Moss Crepe',
+            description:
+              'Rich emerald green wrap silhouette with adjustable waist tie, full sleeves, and fluid A-line fall that flatters every body type.',
+            imageUrl:
+              '/src/assets/images/dress_emerald_wrap_1796572506869.jpg',
+          },
+        ];
+        for (const p of starterProducts) {
+          await addDoc(collection(db, 'products'), {
+            ...p,
+            createdAt: serverTimestamp(),
+          });
+        }
+      }
+
+      if (coupons.length === 0) {
+        await addDoc(collection(db, 'coupons'), {
+          code: 'KAJU15',
+          discountPercent: 15,
+          applicableCategory: 'all',
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      showFeedback('success', 'Starter boutique catalog loaded into Firestore.');
+    } catch (err) {
+      console.error(
+        'Firestore Error: ',
+        JSON.stringify(
+          buildFirestoreErrorInfo(err, OperationType.WRITE, 'starter-catalog')
+        )
+      );
+      showFeedback(
+        'error',
+        'Could not seed starter catalog. Check Firestore write rules.'
+      );
+    } finally {
+      setSeeding(false);
+    }
+  };
+
+  if (!authReady) {
+    return (
+      <div className="max-w-3xl mx-auto px-4 py-16 text-center text-sm text-gray-500">
+        Verifying administrator session...
+      </div>
+    );
+  }
+
+  // Gate 1: Not logged in
+  if (!user) {
+    return (
+      <section className="max-w-md mx-auto px-4 py-14">
+        <div className="bg-white border border-gray-200 rounded-xl p-6 sm:p-8 shadow-sm">
+          <div className="w-11 h-11 rounded-full bg-[#fdf2fa] text-[#9f2089] flex items-center justify-center mb-4">
+            <Lock className="w-5 h-5" />
+          </div>
+          <h1 className="text-2xl font-bold text-gray-900">Admin Sign In</h1>
+          <p className="text-sm text-gray-500 mt-1 mb-6">
+            Sign in with the KAJU COLLECTION administrator email and password to
+            manage categories, banners, dresses, coupons, and customer orders.
+          </p>
+
+          <form onSubmit={handleInlineLogin} className="space-y-4">
+            <div>
+              <label
+                htmlFor="admin-login-email"
+                className="block text-xs font-semibold text-gray-700 mb-1"
+              >
+                Administrator Email
+              </label>
+              <input
+                id="admin-login-email"
+                type="email"
+                required
+                value={loginEmail}
+                onChange={(e) => setLoginEmail(e.target.value)}
+                className="w-full px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-300 rounded-md focus:outline-none focus:bg-white focus:border-[#9f2089]"
+              />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label
+                  htmlFor="admin-login-password"
+                  className="block text-xs font-semibold text-gray-700"
+                >
+                  Password
+                </label>
+                <button
+                  type="button"
+                  disabled={loginLoading}
+                  onClick={handleAdminForgotPassword}
+                  className="text-xs font-semibold text-[#9f2089] hover:underline cursor-pointer disabled:opacity-60"
+                >
+                  Forgot password?
+                </button>
+              </div>
+              <input
+                id="admin-login-password"
+                type="password"
+                required
+                value={loginPassword}
+                onChange={(e) => setLoginPassword(e.target.value)}
+                placeholder="Enter admin password"
+                className="w-full px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-300 rounded-md focus:outline-none focus:bg-white focus:border-[#9f2089]"
+              />
+            </div>
+
+            {loginError && (
+              <p className="text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-md px-3 py-2">
+                {loginError}
+              </p>
+            )}
+
+            {resetEmailSent && (
+              <p className="text-xs font-semibold text-[#038D63] bg-emerald-50 border border-emerald-200 rounded-md px-3 py-2">
+                {resetEmailSent}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={loginLoading}
+              className="w-full py-2.5 px-4 min-h-[44px] text-sm font-bold text-white bg-[#9f2089] hover:bg-[#821970] disabled:opacity-60 rounded-md transition-colors cursor-pointer"
+            >
+              {loginLoading ? 'Signing in...' : 'Sign In to Admin Panel'}
+            </button>
+          </form>
+        </div>
+      </section>
+    );
+  }
+
+  // Gate 2: Logged in as non-admin email -> Access Denied
+  if (!authorized) {
+    return (
+      <section className="max-w-lg mx-auto px-4 py-16">
+        <div className="bg-white border border-gray-200 rounded-xl p-8 text-center space-y-4">
+          <div className="w-12 h-12 rounded-full bg-red-50 text-red-700 flex items-center justify-center mx-auto">
+            <ShieldAlert className="w-6 h-6" />
+          </div>
+          <h1 className="text-2xl font-bold text-gray-900">Access Denied</h1>
+          <p className="text-sm text-gray-600">
+            Signed in as{' '}
+            <span className="font-semibold text-gray-900">{user.email}</span>.
+            Only <span className="font-semibold">{ADMIN_EMAIL}</span> is
+            authorized to access the KAJU COLLECTION Admin Panel.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={onBackToStore}
+              className="px-4 py-2.5 text-sm font-semibold text-gray-800 border border-gray-300 hover:bg-gray-100 rounded-md cursor-pointer"
+            >
+              Return to Storefront
+            </button>
+            <button
+              type="button"
+              onClick={() => signOut(auth)}
+              className="px-4 py-2.5 text-sm font-bold text-white bg-[#9f2089] hover:bg-[#821970] rounded-md cursor-pointer"
+            >
+              Sign Out
+            </button>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  const previewDiscount = calculateDiscountPercent(
+    Number(prodOriginalPrice),
+    Number(prodOfferPrice)
+  );
+
+  const editStoreTabs: { id: EditStoreTab; label: string; count: number }[] = [
+    { id: 'products', label: 'Dress Products', count: products.length },
+    { id: 'categories', label: 'Categories', count: categories.length },
+    { id: 'banners', label: 'Promo Banners', count: banners.length },
+    { id: 'coupons', label: 'Discount Coupons', count: coupons.length },
+  ];
+
+  const formatDate = (ts: unknown): string => {
+    if (!ts || typeof ts !== 'object') return 'Just now';
+    const maybeTs = ts as { toDate?: () => Date };
+    if (typeof maybeTs.toDate === 'function') {
+      return maybeTs.toDate().toLocaleString('en-IN', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    }
+    return 'Recent';
+  };
+
+  return (
+    <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-7 space-y-6">
+      {/* Top Admin Header */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-gray-200 pb-5">
+        <div>
+          <p className="text-xs font-bold uppercase tracking-wider text-[#9f2089]">
+            Seller &amp; Store Management
+          </p>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-gray-900 mt-1">
+            KAJU COLLECTION Admin Panel
+          </h1>
+          <p className="text-sm text-gray-500 mt-0.5">
+            Signed in as {user.email}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          {products.length === 0 && categories.length === 0 && (
+            <button
+              type="button"
+              onClick={handleSeedStarterCatalog}
+              disabled={seeding}
+              className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] text-xs sm:text-sm font-semibold text-gray-800 bg-white border border-gray-300 hover:bg-gray-50 rounded-md transition-colors cursor-pointer disabled:opacity-60"
+            >
+              <Sparkles className="w-4 h-4 text-[#9f2089]" aria-hidden="true" />
+              <span>{seeding ? 'Loading...' : 'Load Starter Catalog'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onBackToStore}
+            className="px-4 py-2 min-h-[40px] text-xs sm:text-sm font-semibold text-white bg-gray-900 hover:bg-gray-800 rounded-md transition-colors cursor-pointer"
+          >
+            View Storefront
+          </button>
+        </div>
+      </div>
+
+      {/* Transient Feedback Banner */}
+      {statusMessage && (
+        <div
+          role="status"
+          className={`px-4 py-3 rounded-lg border text-sm font-semibold ${
+            statusMessage.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-[#038D63]'
+              : 'bg-red-50 border-red-200 text-red-700'
+          }`}
+        >
+          {statusMessage.text}
+        </div>
+      )}
+
+      {/* Primary Admin Split: Orders Management vs Edit Store */}
+      <div className="grid grid-cols-2 sm:inline-flex gap-3">
+        <button
+          type="button"
+          onClick={() => setAdminSection('orders')}
+          className={`inline-flex items-center justify-center gap-2 px-5 py-3 min-h-[46px] text-xs sm:text-sm font-bold rounded-xl border transition-colors cursor-pointer ${
+            adminSection === 'orders'
+              ? 'bg-[#9f2089] border-[#9f2089] text-white shadow-xs'
+              : 'bg-white border-gray-200 text-gray-800 hover:bg-gray-50'
+          }`}
+        >
+          <Package className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>Orders Management</span>
+          <span
+            className={`tabular-nums text-xs ${
+              adminSection === 'orders' ? 'text-white/85' : 'text-gray-500'
+            }`}
+          >
+            ({orders.length})
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setAdminSection('edit_store')}
+          className={`inline-flex items-center justify-center gap-2 px-5 py-3 min-h-[46px] text-xs sm:text-sm font-bold rounded-xl border transition-colors cursor-pointer ${
+            adminSection === 'edit_store'
+              ? 'bg-[#9f2089] border-[#9f2089] text-white shadow-xs'
+              : 'bg-white border-gray-200 text-gray-800 hover:bg-gray-50'
+          }`}
+        >
+          <Store className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>Edit Store</span>
+        </button>
+      </div>
+
+      {/* Edit Store Sub-Tabs */}
+      {adminSection === 'edit_store' && (
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 border-b border-gray-200">
+          {editStoreTabs.map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`inline-flex items-center gap-2 px-4 py-2 min-h-[38px] text-xs sm:text-sm font-semibold rounded-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#fdf2fa] text-[#9f2089] border border-[#9f2089]'
+                    : 'bg-white text-gray-800 border border-gray-200 hover:bg-gray-50'
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span
+                  className={`tabular-nums text-xs ${
+                    active ? 'text-[#9f2089]' : 'text-gray-500'
+                  }`}
+                >
+                  ({tab.count})
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* SECTION 1: ADD / EDIT CATEGORY */}
+      {adminSection === 'edit_store' && activeTab === 'categories' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <form
+            onSubmit={handleSaveCategory}
+            className="lg:col-span-5 bg-white border border-gray-200 rounded-xl p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <FolderPlus className="w-5 h-5 text-[#9f2089]" aria-hidden="true" />
+                <h2 className="text-xl font-bold text-gray-900">
+                  {editingCategoryId ? 'Edit Category' : 'Add Category'}
+                </h2>
+              </div>
+              {editingCategoryId && (
+                <button
+                  type="button"
+                  onClick={resetCategoryForm}
+                  className="text-xs font-semibold text-gray-500 hover:text-gray-800 underline cursor-pointer"
+                >
+                  Cancel Edit
+                </button>
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="cat-name"
+                className="block text-xs font-semibold text-gray-700 mb-1"
+              >
+                Category Name
+              </label>
+              <input
+                id="cat-name"
+                type="text"
+                required
+                value={catName}
+                onChange={(e) => setCatName(e.target.value)}
+                placeholder="e.g., Kurtis & Anarkalis"
+                className="w-full px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-300 rounded-md focus:outline-none focus:bg-white focus:border-[#9f2089]"
+              />
+            </div>
+
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="cat-image"
+                  className="block text-xs font-semibold text-gray-700"
+                >
+                  Category Image
+                </label>
+                <span className="text-[11px] font-semibold text-[#9f2089]">
+                  Best Ratio: 1:1 Square
+                </span>
+              </div>
+
+              <div className="bg-[#fdf2fa] border border-[#f2c6ea] rounded-lg px-3 py-2 text-[11px] text-gray-700">
+                <span className="font-semibold text-[#9f2089]">
+                  Recommended Image Ratio: 1:1 Square
+                </span>{' '}
+                (e.g., 500×500 px) — displayed in a circular category icon on
+                the storefront.
+              </div>
+
+              <input
+                id="cat-image"
+                type="url"
+                value={catImageUrl.startsWith('data:') ? '' : catImageUrl}
+                onChange={(e) => setCatImageUrl(e.target.value)}
+                placeholder="Paste image URL (https://example.com/category.jpg)"
+                className="w-full px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-300 rounded-md focus:outline-none focus:bg-white focus:border-[#9f2089]"
+              />
+
+              <div>
+                <input
+                  ref={catFileInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleManualCategoryImageUpload}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={uploadingCategoryImage}
+                  onClick={() => catFileInputRef.current?.click()}
+                  className="w-full py-2.5 px-4 min-h-[42px] inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-semibold text-gray-800 bg-[#F8F8FA] hover:bg-gray-100 border border-dashed border-gray-300 hover:border-[#9f2089] disabled:opacity-50 rounded-md transition-colors cursor-pointer"
+                >
+                  <Upload className="w-4 h-4 text-[#9f2089]" aria-hidden="true" />
+                  <span>
+                    {uploadingCategoryImage
+                      ? 'Compressing Image...'
+                      : catImageUrl
+                        ? 'Change Uploaded Category Image'
+                        : 'Upload Category Image Manually'}
+                  </span>
+                </button>
+              </div>
+
+              {catImageUrl && (
+                <div className="flex items-center justify-between gap-3 bg-[#F8F8FA] border border-gray-200 rounded-lg p-2.5">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-14 h-14 rounded-full overflow-hidden border border-[#f2c6ea] bg-white shrink-0">
+                      <ResilientImage
+                        src={catImageUrl}
+                        alt={catName || 'Category preview'}
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-gray-900">
+                        Storefront Circular Preview
+                      </p>
+                      <p className="text-[11px] text-gray-500 truncate">
+                        {catImageUrl.startsWith('data:')
+                          ? 'Uploaded image ready'
+                          : catImageUrl}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCatImageUrl('')}
+                    aria-label="Remove category image"
+                    className="p-1.5 text-gray-400 hover:text-red-600 rounded-md cursor-pointer shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="submit"
+              disabled={savingCat || uploadingCategoryImage}
+              className="w-full py-2.5 px-4 min-h-[44px] inline-flex items-center justify-center gap-2 text-sm font-bold text-white bg-[#9f2089] hover:bg-[#821970] disabled:opacity-60 rounded-md transition-colors cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>
+                {savingCat
+                  ? 'Saving...'
+                  : editingCategoryId
+                    ? 'Save Category Changes'
+                    : 'Add Category'}
+              </span>
+            </button>
+          </form>
+
+          <div className="lg:col-span-7 bg-white border border-gray-200 rounded-xl p-6 space-y-4">
+            <h3 className="text-xl font-bold text-gray-900">
+              Existing Categories
+            </h3>
+            {categories.length === 0 ? (
+              <p className="text-sm text-gray-500">
+                No categories added yet. Create your first dress category on the
+                left.
+              </p>
+            ) : (
+              <div className="divide-y divide-gray-200">
+                {categories.map((cat) => (
+                  <div
+                    key={cat.id}
+                    className="py-3 flex items-center justify-between gap-4"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-12 h-12 rounded-full overflow-hidden bg-gray-100 shrink-0">
+                        <ResilientImage
+                          src={cat.imageUrl}
+                          alt={cat.name}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-gray-900 truncate">
+                          {cat.name}
+                        </p>
+                        <p className="text-xs text-gray-500 truncate">
+                          {cat.imageUrl.startsWith('data:')
+                            ? 'Uploaded image'
+                            : cat.imageUrl}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleStartEditCategory(cat)}
+                        aria-label={`Edit category ${cat.name}`}
+                        className="p-2 text-gray-400 hover:text-[#9f2089] rounded-md cursor-pointer"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (editingCategoryId === cat.id) {
+                            resetCategoryForm();
+                          }
+                          handleDeleteDoc('categories', cat.id, cat.name);
+                        }}
+                        aria-label={`Delete category ${cat.name}`}
+                        className="p-2 text-gray-400 hover:text-red-600 rounded-md cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* SECTION 2: ADD / EDIT PROMOTIONAL BANNER */}
+      {adminSection === 'edit_store' && activeTab === 'banners' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <form
+            onSubmit={handleSaveBanner}
+            className="lg:col-span-5 bg-white border border-gray-200 rounded-xl p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ImageIcon className="w-5 h-5 text-[#9f2089]" aria-hidden="true" />
+                <h2 className="text-xl font-bold text-gray-900">
+                  {editingBannerId
+                    ? 'Edit Promotional Banner'
+                    : 'Add Promotional Banner'}
+                </h2>
+              </div>
+              {editingBannerId && (
+                <button
+                  type="button"
+                  onClick={resetBannerForm}
+                  className="text-xs font-semibold text-gray-500 hover:text-gray-800 underline cursor-pointer"
+                >
+                  Cancel Edit
+                </button>
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="banner-title"
+                className="block text-xs font-semibold text-gray-700 mb-1"
+              >
+                Banner Title
+              </label>
+              <input
+                id="banner-title"
+                type="text"
+                required
+                value={bannerTitle}
+                onChange={(e) => setBannerTitle(e.target.value)}
+                placeholder="e.g., Festive Anarkali Edit — Flat 30% Off"
+                className="w-full px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-300 rounded-md focus:outline-none focus:bg-white focus:border-[#9f2089]"
+              />
+            </div>
+
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="banner-image"
+                  className="block text-xs font-semibold text-gray-700"
+                >
+                  Banner Images ({bannerImages.length}/4)
+                </label>
+                <span className="text-[11px] text-gray-500">
+                  Auto-slides up to 4 images
+                </span>
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  id="banner-image"
+                  type="url"
+                  value={bannerImageUrl}
+                  onChange={(e) => setBannerImageUrl(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && bannerImageUrl.trim()) {
+                      e.preventDefault();
+                      handleAddBannerImageUrl();
+                    }
+                  }}
+                  placeholder="https://example.com/banner.jpg"
+                  disabled={bannerImages.length >= 4}
+                  className="flex-1 min-w-0 px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-300 rounded-md focus:outline-none focus:bg-white focus:border-[#9f2089] disabled:opacity-60"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddBannerImageUrl}
+                  disabled={!bannerImageUrl.trim() || bannerImages.length >= 4}
+                  className="px-3.5 py-2 text-xs font-bold text-[#9f2089] border border-[#9f2089] hover:bg-[#fdf2fa] disabled:opacity-40 rounded-md whitespace-nowrap cursor-pointer"
+                >
+                  Add URL
+                </button>
+              </div>
+
+              <div>
+                <input
+                  ref={bannerFileInputRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  onChange={handleManualBannerImageUpload}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={uploadingBannerImages || bannerImages.length >= 4}
+                  onClick={() => bannerFileInputRef.current?.click()}
+                  className="w-full py-2.5 px-4 min-h-[42px] inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-semibold text-gray-800 bg-[#F8F8FA] hover:bg-gray-100 border border-dashed border-gray-300 hover:border-[#9f2089] disabled:opacity-50 rounded-md transition-colors cursor-pointer"
+                >
+                  <Upload className="w-4 h-4 text-[#9f2089]" aria-hidden="true" />
+                  <span>
+                    {uploadingBannerImages
+                      ? 'Compressing Banner Images...'
+                      : bannerImages.length >= 4
+                        ? '4 / 4 Banner Images Added'
+                        : `Upload Banner Images (${4 - bannerImages.length} left)`}
+                  </span>
+                </button>
+              </div>
+
+              {bannerImages.length > 0 && (
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  {bannerImages.map((imgSrc, idx) => (
+                    <div
+                      key={`${imgSrc.slice(0, 24)}-${idx}`}
+                      className="relative aspect-video rounded-md overflow-hidden border border-gray-200 bg-gray-100 group"
+                    >
+                      <ResilientImage
+                        src={imgSrc}
+                        alt={`Banner preview ${idx + 1}`}
+                        className="w-full h-full object-cover object-center"
+                      />
+                      {idx === 0 ? (
+                        <span className="absolute bottom-1 left-1 px-1.5 py-0.5 text-[10px] font-bold bg-[#9f2089] text-white rounded-xs">
+                          Slide 1
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleSetPrimaryBannerImage(idx)}
+                          className="absolute bottom-1 left-1 px-1.5 py-0.5 text-[10px] font-semibold bg-black/70 text-white rounded-xs opacity-90 hover:opacity-100 cursor-pointer"
+                        >
+                          Make Slide 1
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveBannerImage(idx)}
+                        aria-label={`Remove banner image ${idx + 1}`}
+                        className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/70 hover:bg-red-600 text-white flex items-center justify-center cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="banner-category"
+                className="block text-xs font-semibold text-gray-700 mb-1"
+              >
+                Target Category
+              </label>
+              <select
+                id="banner-category"
+                value={bannerTargetCategory}
+                onChange={(e) => setBannerTargetCategory(e.target.value)}
+                className="w-full px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-300 rounded-md focus:outline-none focus:bg-white focus:border-[#9f2089]"
+              >
+                <option value="all">All Collections</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.name}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <label className="flex items-center gap-2.5 text-sm text-gray-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={bannerActive}
+                onChange={(e) => setBannerActive(e.target.checked)}
+                className="w-4 h-4 accent-[#9f2089] rounded"
+              />
+              <span>Active on Storefront</span>
+            </label>
+
+            <button
+              type="submit"
+              disabled={savingBanner || uploadingBannerImages}
+              className="w-full py-2.5 px-4 min-h-[44px] inline-flex items-center justify-center gap-2 text-sm font-bold text-white bg-[#9f2089] hover:bg-[#821970] disabled:opacity-60 rounded-md transition-colors cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>
+                {savingBanner
+                  ? 'Saving...'
+                  : editingBannerId
+                    ? 'Save Banner Changes'
+                    : 'Add Banner'}
+              </span>
+            </button>
+          </form>
+
+          <div className="lg:col-span-7 bg-white border border-gray-200 rounded-xl p-6 space-y-4">
+            <h3 className="text-xl font-bold text-gray-900">
+              Promotional Banners
+            </h3>
+            {banners.length === 0 ? (
+              <p className="text-sm text-gray-500">
+                No promotional banners added yet.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {banners.map((b) => {
+                  const imgs = getBannerImages(b);
+                  return (
+                    <div
+                      key={b.id}
+                      className="border border-gray-200 rounded-lg p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                    >
+                      <div className="flex items-center gap-3.5 min-w-0">
+                        <div className="relative w-24 h-14 rounded-md overflow-hidden bg-gray-100 shrink-0">
+                          <ResilientImage
+                            src={imgs[0] || b.imageUrl}
+                            alt={b.title}
+                            className="w-full h-full object-cover"
+                          />
+                          {imgs.length > 1 && (
+                            <span className="absolute bottom-1 right-1 px-1.5 py-0.5 text-[10px] font-bold bg-black/75 text-white rounded-xs">
+                              {imgs.length} slides
+                            </span>
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-gray-900 truncate">
+                            {b.title}
+                          </p>
+                          <p className="text-xs text-gray-500 mt-0.5">
+                            Target: {b.targetCategory || 'all'} ·{' '}
+                            <span
+                              className={
+                                b.active
+                                  ? 'text-[#038D63] font-semibold'
+                                  : 'text-gray-500'
+                              }
+                            >
+                              {b.active ? 'Active' : 'Hidden'}
+                            </span>
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleBannerActive(b)}
+                          className="px-3 py-1.5 text-xs font-semibold border border-gray-300 bg-gray-50 hover:bg-gray-100 rounded-md cursor-pointer"
+                        >
+                          {b.active ? 'Pause' : 'Activate'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleStartEditBanner(b)}
+                          aria-label={`Edit banner ${b.title}`}
+                          className="p-2 text-gray-400 hover:text-[#9f2089] rounded-md cursor-pointer"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (editingBannerId === b.id) {
+                              resetBannerForm();
+                            }
+                            handleDeleteDoc('banners', b.id, b.title);
+                          }}
+                          aria-label={`Delete banner ${b.title}`}
+                          className="p-2 text-gray-400 hover:text-red-600 rounded-md cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* SECTION 3: ADD / EDIT DRESS PRODUCT */}
+      {adminSection === 'edit_store' && activeTab === 'products' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <form
+            onSubmit={handleSaveProduct}
+            className="lg:col-span-5 bg-white border border-gray-200 rounded-xl p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Package className="w-5 h-5 text-[#9f2089]" aria-hidden="true" />
+                <h2 className="text-xl font-bold text-gray-900">
+                  {editingProductId ? 'Edit Dress Product' : 'Add Dress Product'}
+                </h2>
+              </div>
+              {editingProductId && (
+                <button
+                  type="button"
+                  onClick={resetProductForm}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-gray-600 hover:text-gray-900 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Cancel</span>
+                </button>
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="prod-category"
+                className="block text-xs font-semibold text-gray-700 mb-1"
+              >
+                Category
+              </label>
+              {categories.length > 0 ? (
+                <select
+                  id="prod-category"
+                  required
+                  value={prodCategory}
+                  onChange={(e) => setProdCategory(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-300 rounded-md focus:outline-none focus:bg-white focus:border-[#9f2089]"
+                >
+                  {categories.map((c) => (
+                    <option key={c.id} value={c.name}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  id="prod-category"
+                  type="text"
+                  required
+                  value={prodCategory}
+                  onChange={(e) => setProdCategory(e.target.value)}
+                  placeholder="Add a category first or type name"
+                  className="w-full px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-300 rounded-md focus:outline-none focus:bg-white focus:border-[#9f2089]"
+                />
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="prod-title"
+                className="block text-xs font-semibold text-gray-700 mb-1"
+              >
+                Dress Title
+              </label>
+              <input
+                id="prod-title"
+                type="text"
+                required
+                value={prodTitle}
+                onChange={(e) => setProdTitle(e.target.value)}
+                placeholder="e.g., Mulberry Silk Embroidered Kurti Gown"
+                className="w-full px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-300 rounded-md focus:outline-none focus:bg-white focus:border-[#9f2089]"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="prod-orig-price"
+                  className="block text-xs font-semibold text-gray-700 mb-1"
+                >
+                  Original Price (₹)
+                </label>
+                <input
+                  id="prod-orig-price"
+                  type="number"
+                  min={1}
+                  required
+                  value={prodOriginalPrice}
+                  onChange={(e) => setProdOriginalPrice(e.target.value)}
+                  placeholder="2499"
+                  className="w-full px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-300 rounded-md tabular-nums focus:outline-none focus:bg-white focus:border-[#9f2089]"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="prod-offer-price"
+                  className="block text-xs font-semibold text-gray-700 mb-1"
+                >
+                  Offer Price (₹)
+                </label>
+                <input
+                  id="prod-offer-price"
+                  type="number"
+                  min={1}
+                  required
+                  value={prodOfferPrice}
+                  onChange={(e) => setProdOfferPrice(e.target.value)}
+                  placeholder="1499"
+                  className="w-full px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-300 rounded-md tabular-nums focus:outline-none focus:bg-white focus:border-[#9f2089]"
+                />
+              </div>
+            </div>
+
+            {previewDiscount > 0 && (
+              <p className="text-xs font-bold text-[#038D63] tabular-nums">
+                Auto-calculated discount: {previewDiscount}% OFF
+              </p>
+            )}
+
+            <div>
+              <label
+                htmlFor="prod-rating"
+                className="block text-xs font-semibold text-gray-700 mb-1"
+              >
+                Rating (out of 5)
+              </label>
+              <input
+                id="prod-rating"
+                type="number"
+                step="0.1"
+                min="1"
+                max="5"
+                required
+                value={prodRating}
+                onChange={(e) => setProdRating(e.target.value)}
+                className="w-full px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-300 rounded-md tabular-nums focus:outline-none focus:bg-white focus:border-[#9f2089]"
+              />
+            </div>
+
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="prod-image"
+                  className="block text-xs font-semibold text-gray-700"
+                >
+                  Dress Images ({prodImages.length}/4)
+                </label>
+                <span className="text-[11px] text-gray-500">
+                  URL or manual upload
+                </span>
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  id="prod-image"
+                  type="url"
+                  value={prodImageUrl}
+                  onChange={(e) => setProdImageUrl(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && prodImageUrl.trim()) {
+                      e.preventDefault();
+                      handleAddImageUrl();
+                    }
+                  }}
+                  placeholder="https://example.com/dress.jpg"
+                  disabled={prodImages.length >= 4}
+                  className="flex-1 min-w-0 px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-300 rounded-md focus:outline-none focus:bg-white focus:border-[#9f2089] disabled:opacity-60"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddImageUrl}
+                  disabled={!prodImageUrl.trim() || prodImages.length >= 4}
+                  className="px-3.5 py-2 text-xs font-bold text-[#9f2089] border border-[#9f2089] hover:bg-[#fdf2fa] disabled:opacity-40 rounded-md whitespace-nowrap cursor-pointer"
+                >
+                  Add URL
+                </button>
+              </div>
+
+              <div>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  onChange={handleManualImageUpload}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={uploadingImages || prodImages.length >= 4}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="w-full py-2.5 px-4 min-h-[42px] inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-semibold text-gray-800 bg-[#F8F8FA] hover:bg-gray-100 border border-dashed border-gray-300 hover:border-[#9f2089] disabled:opacity-50 rounded-md transition-colors cursor-pointer"
+                >
+                  <Upload className="w-4 h-4 text-[#9f2089]" aria-hidden="true" />
+                  <span>
+                    {uploadingImages
+                      ? 'Compressing Images...'
+                      : prodImages.length >= 4
+                        ? '4 / 4 Images Added'
+                        : `Upload Images Manually (${4 - prodImages.length} left)`}
+                  </span>
+                </button>
+              </div>
+
+              {prodImages.length > 0 && (
+                <div className="grid grid-cols-4 gap-2 pt-1">
+                  {prodImages.map((imgSrc, idx) => (
+                    <div
+                      key={`${imgSrc.slice(0, 24)}-${idx}`}
+                      className="relative aspect-[3/4] rounded-md overflow-hidden border border-gray-200 bg-gray-100 group"
+                    >
+                      <ResilientImage
+                        src={imgSrc}
+                        alt={`Dress preview ${idx + 1}`}
+                        className="w-full h-full object-cover object-top"
+                      />
+                      {idx === 0 ? (
+                        <span className="absolute bottom-1 left-1 px-1.5 py-0.5 text-[10px] font-bold bg-[#9f2089] text-white rounded-xs">
+                          Main
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleSetPrimaryProductImage(idx)}
+                          className="absolute bottom-1 left-1 px-1.5 py-0.5 text-[10px] font-semibold bg-black/70 text-white rounded-xs opacity-90 hover:opacity-100 cursor-pointer"
+                        >
+                          Set Main
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveProductImage(idx)}
+                        aria-label={`Remove image ${idx + 1}`}
+                        className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/70 hover:bg-red-600 text-white flex items-center justify-center cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="prod-fabric"
+                className="block text-xs font-semibold text-gray-700 mb-1"
+              >
+                Fabric / Material (Optional)
+              </label>
+              <input
+                id="prod-fabric"
+                type="text"
+                value={prodFabric}
+                onChange={(e) => setProdFabric(e.target.value)}
+                placeholder="e.g., Pure Rayon Cotton / Georgette"
+                className="w-full px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-300 rounded-md focus:outline-none focus:bg-white focus:border-[#9f2089]"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="prod-description"
+                className="block text-xs font-semibold text-gray-700 mb-1"
+              >
+                Description &amp; Styling Notes (Optional)
+              </label>
+              <textarea
+                id="prod-description"
+                rows={3}
+                value={prodDescription}
+                onChange={(e) => setProdDescription(e.target.value)}
+                placeholder="Highlight fit, embroidery, lining, and occasion details..."
+                className="w-full px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-300 rounded-md focus:outline-none focus:bg-white focus:border-[#9f2089]"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={savingProduct}
+              className="w-full py-2.5 px-4 min-h-[44px] inline-flex items-center justify-center gap-2 text-sm font-bold text-white bg-[#9f2089] hover:bg-[#821970] disabled:opacity-60 rounded-md transition-colors cursor-pointer"
+            >
+              {editingProductId ? (
+                <span>{savingProduct ? 'Updating...' : 'Save Changes'}</span>
+              ) : (
+                <>
+                  <Plus className="w-4 h-4" />
+                  <span>
+                    {savingProduct ? 'Publishing...' : 'Add Dress Product'}
+                  </span>
+                </>
+              )}
+            </button>
+          </form>
+
+          <div className="lg:col-span-7 bg-white border border-gray-200 rounded-xl p-6 space-y-4">
+            <h3 className="text-xl font-bold text-gray-900">
+              Catalog Products ({products.length})
+            </h3>
+            {products.length === 0 ? (
+              <p className="text-sm text-gray-500">
+                No dresses in catalog yet.
+              </p>
+            ) : (
+              <div className="divide-y divide-gray-200">
+                {products.map((p) => (
+                  <div
+                    key={p.id}
+                    className="py-3 flex items-center justify-between gap-4"
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="w-12 h-16 rounded-md overflow-hidden bg-gray-100 shrink-0">
+                        <ResilientImage
+                          src={p.imageUrl}
+                          alt={p.title}
+                          className="w-full h-full object-cover object-top"
+                        />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium text-gray-500">
+                          {p.category} · {Number(p.rating).toFixed(1)} ★
+                          {p.fabric ? ` · ${p.fabric}` : ''}
+                        </p>
+                        <p className="text-sm font-semibold text-gray-900 truncate">
+                          {p.title}
+                        </p>
+                        <p className="text-xs tabular-nums text-gray-900 mt-0.5">
+                          <span className="font-bold">
+                            {formatINR(p.offerPrice)}
+                          </span>{' '}
+                          <span className="line-through text-gray-400">
+                            {formatINR(p.originalPrice)}
+                          </span>
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleStartEditProduct(p)}
+                        aria-label={`Edit product ${p.title}`}
+                        className="p-2 text-gray-500 hover:text-[#9f2089] rounded-md cursor-pointer"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleDeleteDoc('products', p.id, p.title)
+                        }
+                        aria-label={`Delete product ${p.title}`}
+                        className="p-2 text-gray-400 hover:text-red-600 rounded-md cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* SECTION 4: ADD COUPON */}
+      {adminSection === 'edit_store' && activeTab === 'coupons' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <form
+            onSubmit={handleAddCoupon}
+            className="lg:col-span-5 bg-white border border-gray-200 rounded-xl p-6 space-y-4"
+          >
+            <div className="flex items-center gap-2">
+              <Tag className="w-5 h-5 text-[#9f2089]" aria-hidden="true" />
+              <h2 className="text-xl font-bold text-gray-900">
+                Add Discount Coupon
+              </h2>
+            </div>
+
+            <div>
+              <label
+                htmlFor="coupon-code"
+                className="block text-xs font-semibold text-gray-700 mb-1"
+              >
+                Coupon Code
+              </label>
+              <input
+                id="coupon-code"
+                type="text"
+                required
+                value={couponCode}
+                onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
+                placeholder="e.g., FESTIVE20"
+                className="w-full px-3.5 py-2.5 text-sm uppercase bg-gray-50 border border-gray-300 rounded-md focus:outline-none focus:bg-white focus:border-[#9f2089]"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="coupon-discount"
+                className="block text-xs font-semibold text-gray-700 mb-1"
+              >
+                Discount Percentage (%)
+              </label>
+              <input
+                id="coupon-discount"
+                type="number"
+                min={1}
+                max={95}
+                required
+                value={couponDiscount}
+                onChange={(e) => setCouponDiscount(e.target.value)}
+                placeholder="20"
+                className="w-full px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-300 rounded-md tabular-nums focus:outline-none focus:bg-white focus:border-[#9f2089]"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="coupon-category"
+                className="block text-xs font-semibold text-gray-700 mb-1"
+              >
+                Applicable Category
+              </label>
+              <select
+                id="coupon-category"
+                value={couponCategory}
+                onChange={(e) => setCouponCategory(e.target.value)}
+                className="w-full px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-300 rounded-md focus:outline-none focus:bg-white focus:border-[#9f2089]"
+              >
+                <option value="all">all (All Dresses)</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.name}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              type="submit"
+              disabled={savingCoupon}
+              className="w-full py-2.5 px-4 min-h-[44px] inline-flex items-center justify-center gap-2 text-sm font-bold text-white bg-[#9f2089] hover:bg-[#821970] disabled:opacity-60 rounded-md transition-colors cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>{savingCoupon ? 'Creating...' : 'Create Coupon'}</span>
+            </button>
+          </form>
+
+          <div className="lg:col-span-7 bg-white border border-gray-200 rounded-xl p-6 space-y-4">
+            <h3 className="text-xl font-bold text-gray-900">Active Coupons</h3>
+            {coupons.length === 0 ? (
+              <p className="text-sm text-gray-500">
+                No discount coupons created yet.
+              </p>
+            ) : (
+              <div className="divide-y divide-gray-200">
+                {coupons.map((cp) => (
+                  <div
+                    key={cp.id}
+                    className="py-3 flex items-center justify-between gap-4"
+                  >
+                    <div>
+                      <p className="text-sm font-bold text-gray-900 font-mono">
+                        {cp.code}
+                      </p>
+                      <p className="text-xs text-gray-500 tabular-nums">
+                        {cp.discountPercent}% off · Category:{' '}
+                        {cp.applicableCategory}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleDeleteDoc('coupons', cp.id, cp.code)
+                      }
+                      aria-label={`Delete coupon ${cp.code}`}
+                      className="p-2 text-gray-400 hover:text-red-600 rounded-md cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* SECTION 5: ORDERS MANAGEMENT */}
+      {adminSection === 'orders' && (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xl font-bold text-gray-900">
+              Incoming Customer Orders
+            </h2>
+            <span className="text-xs font-semibold text-gray-500 tabular-nums">
+              {orders.length} {orders.length === 1 ? 'order' : 'orders'}
+            </span>
+          </div>
+
+          {ordersError && (
+            <div className="bg-red-50 border border-red-200 text-red-800 rounded-xl p-4 text-sm">
+              {ordersError}
+            </div>
+          )}
+
+          {ordersLoading ? (
+            <div className="bg-white border border-gray-200 rounded-xl p-8 text-center text-sm text-gray-500">
+              Loading customer orders...
+            </div>
+          ) : orders.length === 0 ? (
+            <div className="bg-white border border-gray-200 rounded-xl p-10 text-center space-y-2">
+              <Package
+                className="w-9 h-9 text-gray-300 mx-auto"
+                aria-hidden="true"
+              />
+              <p className="text-lg font-bold text-gray-900">
+                No orders received yet
+              </p>
+              <p className="text-sm text-gray-500">
+                New orders placed from the Checkout page will appear here
+                automatically.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {orders.map((order) => (
+                <article
+                  key={order.id}
+                  className="bg-white border border-gray-200 rounded-xl p-5 sm:p-6 space-y-4"
+                >
+                  {/* Top Order Meta */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-gray-200">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500">
+                        <span className="font-mono font-bold text-gray-900">
+                          #{formatOrderDisplayId(order.id)}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>{formatDate(order.createdAt)}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-semibold text-gray-900">
+                          {order.paymentMode}
+                        </span>
+                      </div>
+                      <h3 className="text-base font-bold text-gray-900 mt-1">
+                        {order.customerName}
+                      </h3>
+                    </div>
+
+                    {/* Status Update Controls */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(['Pending', 'Shipped', 'Delivered'] as OrderStatus[]).map(
+                        (st) => {
+                          const isCurrent = order.status === st;
+                          return (
+                            <button
+                              key={st}
+                              type="button"
+                              disabled={updatingOrderId === order.id}
+                              onClick={() =>
+                                handleUpdateOrderStatus(order.id, st)
+                              }
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-md border transition-colors cursor-pointer ${
+                                isCurrent
+                                  ? st === 'Delivered'
+                                    ? 'bg-[#038D63] text-white border-[#038D63]'
+                                    : st === 'Shipped'
+                                      ? 'bg-gray-900 text-white border-gray-900'
+                                      : 'bg-[#9f2089] text-white border-[#9f2089]'
+                                  : 'bg-gray-50 text-gray-800 border-gray-300 hover:bg-gray-100'
+                              }`}
+                            >
+                              {st === 'Pending' && (
+                                <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                              )}
+                              {st === 'Shipped' && (
+                                <Truck className="w-3.5 h-3.5" aria-hidden="true" />
+                              )}
+                              {st === 'Delivered' && (
+                                <CheckCircle2
+                                  className="w-3.5 h-3.5"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <span>{st}</span>
+                            </button>
+                          );
+                        }
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Customer Address + Ordered Items */}
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
+                    <div className="md:col-span-5 text-sm space-y-1.5">
+                      <p className="text-xs font-bold uppercase tracking-wider text-gray-500">
+                        Delivery Details
+                      </p>
+                      <p className="text-gray-900 font-semibold tabular-nums">
+                        WhatsApp: {order.whatsappNumber}
+                      </p>
+                      <p className="text-gray-600 text-xs leading-relaxed">
+                        {order.houseStreet
+                          ? `${order.houseStreet}, ${order.city || ''}, ${order.state || ''}`
+                          : order.address}
+                      </p>
+                      <p className="text-xs font-semibold text-gray-900 tabular-nums">
+                        PIN Code: {order.pinCode}
+                      </p>
+                    </div>
+
+                    <div className="md:col-span-7 space-y-2.5">
+                      <p className="text-xs font-bold uppercase tracking-wider text-gray-500">
+                        Ordered Dresses
+                      </p>
+                      <div className="space-y-2">
+                        {order.items.map((item, idx) => (
+                          <div
+                            key={`${item.productId}-${item.size}-${idx}`}
+                            className="flex items-center justify-between gap-3 text-sm bg-gray-50 border border-gray-200 rounded-lg p-2.5"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="w-10 h-13 rounded overflow-hidden bg-gray-100 shrink-0">
+                                <ResilientImage
+                                  src={item.imageUrl}
+                                  alt={item.title}
+                                  className="w-full h-full object-cover object-top"
+                                />
+                              </div>
+                              <div className="min-w-0">
+                                <p className="font-semibold text-gray-900 truncate">
+                                  {item.title}
+                                </p>
+                                <p className="text-xs text-gray-500 tabular-nums">
+                                  Size {item.size} × {item.quantity} ·{' '}
+                                  {formatINR(item.unitPrice)}
+                                </p>
+                              </div>
+                            </div>
+                            <span className="font-bold text-gray-900 tabular-nums shrink-0">
+                              {formatINR(item.unitPrice * item.quantity)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-200 text-sm tabular-nums">
+                        <div className="text-xs text-gray-500">
+                          Subtotal {formatINR(order.subtotal)}
+                          {order.couponCode && order.discountAmount > 0 && (
+                            <>
+                              {' '}
+                              · Coupon {order.couponCode} (-
+                              {formatINR(order.discountAmount)})
+                            </>
+                          )}
+                        </div>
+                        <div className="font-bold text-[#9f2089]">
+                          Total: {formatINR(order.totalAmount)}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
