@@ -29,7 +29,6 @@ import {
   calculateDiscountPercent,
   formatINR,
   getProductImages,
-  getProductReviewCount,
   getProductSizes,
   getSizeStockQuantity,
   isProductOutOfStock,
@@ -123,8 +122,6 @@ export function ProductDetailPage({
     0,
     (Number(product.originalPrice) || 0) - (Number(product.offerPrice) || 0)
   );
-  const baseRating = Math.min(5, Math.max(0, Number(product.rating) || 4.4));
-  const baseReviewCount = getProductReviewCount(product);
   const productCustomerReviews = useMemo(
     () =>
       reviews
@@ -147,18 +144,11 @@ export function ProductDetailPage({
     (sum, r) => sum + (Number(r.rating) || 0),
     0
   );
-  const reviewCount = baseReviewCount + productCustomerReviews.length;
+  const reviewCount = productCustomerReviews.length;
   const safeRating =
-    productCustomerReviews.length > 0
-      ? Math.min(
-          5,
-          Math.max(
-            1,
-            (baseRating * baseReviewCount + customerRatingSum) /
-              Math.max(1, reviewCount)
-          )
-        )
-      : baseRating;
+    reviewCount > 0
+      ? Math.min(5, Math.max(1, customerRatingSum / reviewCount))
+      : 0;
   const outOfStock = isProductOutOfStock(product);
   const selectedSizeStock = selectedSize
     ? getSizeStockQuantity(product, selectedSize)
@@ -209,22 +199,29 @@ export function ProductDetailPage({
     return [...sameCategory, ...otherCategory].slice(0, 10);
   }, [allProducts, product]);
 
-  // Star breakdown computed proportionally from rating & count
+  // Real star breakdown computed directly from customer ratings
   const ratingBars = useMemo(() => {
-    const total = Math.max(1, reviewCount);
-    const fiveRatio = Math.min(0.82, Math.max(0.45, (safeRating - 2.5) / 3));
-    const fourRatio = (1 - fiveRatio) * 0.62;
-    const threeRatio = (1 - fiveRatio) * 0.22;
-    const twoRatio = (1 - fiveRatio) * 0.1;
-    const oneRatio = Math.max(0.02, 1 - (fiveRatio + fourRatio + threeRatio + twoRatio));
-    return [
-      { stars: 5, pct: Math.round(fiveRatio * 100), count: Math.round(total * fiveRatio) },
-      { stars: 4, pct: Math.round(fourRatio * 100), count: Math.round(total * fourRatio) },
-      { stars: 3, pct: Math.round(threeRatio * 100), count: Math.round(total * threeRatio) },
-      { stars: 2, pct: Math.round(twoRatio * 100), count: Math.round(total * twoRatio) },
-      { stars: 1, pct: Math.round(oneRatio * 100), count: Math.max(0, total - Math.round(total * (fiveRatio + fourRatio + threeRatio + twoRatio))) },
-    ];
-  }, [safeRating, reviewCount]);
+    const counts = new Map<number, number>([
+      [5, 0],
+      [4, 0],
+      [3, 0],
+      [2, 0],
+      [1, 0],
+    ]);
+    for (const r of productCustomerReviews) {
+      const stars = Math.min(5, Math.max(1, Math.round(Number(r.rating) || 0)));
+      counts.set(stars, (counts.get(stars) || 0) + 1);
+    }
+    const total = productCustomerReviews.length;
+    return [5, 4, 3, 2, 1].map((stars) => {
+      const count = counts.get(stars) || 0;
+      return {
+        stars,
+        count,
+        pct: total > 0 ? Math.round((count / total) * 100) : 0,
+      };
+    });
+  }, [productCustomerReviews]);
 
   const aboutBullets = useMemo(() => {
     const bullets: string[] = [];
@@ -353,8 +350,19 @@ export function ProductDetailPage({
       item.originalPrice,
       item.offerPrice
     );
-    const itemRating = Math.min(5, Math.max(0, Number(item.rating) || 4.3));
-    const itemReviews = getProductReviewCount(item);
+    const itemRealReviews = reviews.filter((r) => r.productId === item.id);
+    const itemReviews = itemRealReviews.length;
+    const itemRating =
+      itemReviews > 0
+        ? Math.min(
+            5,
+            Math.max(
+              1,
+              itemRealReviews.reduce((sum, r) => sum + (Number(r.rating) || 0), 0) /
+                itemReviews
+            )
+          )
+        : 0;
     const itemOutOfStock = isProductOutOfStock(item);
     const itemWishlisted = wishlistIds.has(item.id);
 
@@ -423,13 +431,22 @@ export function ProductDetailPage({
           </h3>
 
           <div className="flex items-center gap-1.5 mt-0.5">
-            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-sm bg-[#038D63] text-white text-[10px] font-bold tabular-nums">
-              <span>{itemRating.toFixed(1)}</span>
-              <Star className="w-2.5 h-2.5 fill-white text-white" aria-hidden="true" />
-            </span>
-            <span className="text-[11px] text-gray-500 tabular-nums">
-              ({itemReviews})
-            </span>
+            {itemReviews > 0 ? (
+              <>
+                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-sm bg-[#038D63] text-white text-[10px] font-bold tabular-nums">
+                  <span>{itemRating.toFixed(1)}</span>
+                  <Star className="w-2.5 h-2.5 fill-white text-white" aria-hidden="true" />
+                </span>
+                <span className="text-[11px] text-gray-500 tabular-nums">
+                  ({itemReviews})
+                </span>
+              </>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-gray-400">
+                <Star className="w-3 h-3 text-gray-300" aria-hidden="true" />
+                <span>No ratings yet</span>
+              </span>
+            )}
           </div>
 
           <div className="flex flex-wrap items-baseline gap-1.5 tabular-nums pt-0.5">
@@ -695,15 +712,24 @@ export function ProductDetailPage({
                 </p>
               </div>
 
-              {/* Rating */}
+              {/* Real Rating */}
               <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#038D63] text-white text-xs font-bold tabular-nums">
-                  <span>{safeRating.toFixed(1)}</span>
-                  <Star className="w-3 h-3 fill-white text-white" aria-hidden="true" />
-                </span>
-                <span className="text-xs text-gray-600 tabular-nums">
-                  {reviewCount} ratings
-                </span>
+                {reviewCount > 0 ? (
+                  <>
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#038D63] text-white text-xs font-bold tabular-nums">
+                      <span>{safeRating.toFixed(1)}</span>
+                      <Star className="w-3 h-3 fill-white text-white" aria-hidden="true" />
+                    </span>
+                    <span className="text-xs text-gray-600 tabular-nums">
+                      {reviewCount} {reviewCount === 1 ? 'rating' : 'ratings'}
+                    </span>
+                  </>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-gray-500">
+                    <Star className="w-3.5 h-3.5 text-gray-300" aria-hidden="true" />
+                    <span>No ratings yet</span>
+                  </span>
+                )}
               </div>
 
               {/* Price Breakdown */}
@@ -1180,14 +1206,14 @@ export function ProductDetailPage({
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 items-center">
             <div className="sm:col-span-3 text-center sm:text-left space-y-1">
               <p className="text-3xl sm:text-4xl font-extrabold text-gray-900 tabular-nums">
-                {safeRating.toFixed(1)}
+                {reviewCount > 0 ? safeRating.toFixed(1) : '0.0'}
               </p>
               <div className="flex items-center justify-center sm:justify-start gap-0.5 text-amber-500">
                 {Array.from({ length: 5 }).map((_, i) => (
                   <Star
                     key={i}
                     className={`w-4 h-4 ${
-                      i < Math.round(safeRating)
+                      reviewCount > 0 && i < Math.round(safeRating)
                         ? 'fill-amber-500 text-amber-500'
                         : 'text-gray-300'
                     }`}
@@ -1196,7 +1222,9 @@ export function ProductDetailPage({
                 ))}
               </div>
               <p className="text-xs text-gray-500 tabular-nums">
-                {reviewCount} ratings
+                {reviewCount === 0
+                  ? 'No ratings yet'
+                  : `${reviewCount} ${reviewCount === 1 ? 'rating' : 'ratings'}`}
               </p>
             </div>
 
@@ -1222,40 +1250,6 @@ export function ProductDetailPage({
               ))}
             </div>
           </div>
-
-          {productCustomerReviews.length > 0 && (
-            <div className="pt-4 border-t border-gray-200 space-y-3">
-              <p className="text-xs font-bold uppercase tracking-wider text-gray-600">
-                Verified Customer Reviews ({productCustomerReviews.length})
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {productCustomerReviews.slice(0, 6).map((rev) => (
-                  <div
-                    key={rev.id}
-                    className="bg-[#F8F8FA] border border-gray-200 rounded-lg p-3 space-y-1.5"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-gray-900 truncate">
-                        {rev.customerName}
-                      </span>
-                      <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-[#038D63] text-white text-[11px] font-bold tabular-nums shrink-0">
-                        <span>{Number(rev.rating).toFixed(1)}</span>
-                        <Star className="w-2.5 h-2.5 fill-white text-white" aria-hidden="true" />
-                      </span>
-                    </div>
-                    {rev.comment && (
-                      <p className="text-xs text-gray-700 leading-relaxed">
-                        {rev.comment}
-                      </p>
-                    )}
-                    <p className="text-[10px] font-semibold text-[#038D63]">
-                      Verified Delivered Order
-                    </p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
         </section>
 
         {/* Scroll Down Section: Similar Products */}

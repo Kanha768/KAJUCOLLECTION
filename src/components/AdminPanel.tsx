@@ -72,6 +72,7 @@ import {
   OrderStatus,
   PaymentMode,
   Product,
+  ProductReview,
 } from '../types';
 import {
   calculateDiscountPercent,
@@ -100,6 +101,7 @@ import {
   triggerAdminNewOrderAlert,
   unlockAdminAudio,
 } from '../utils/adminAlerts';
+import latestFirestoreRules from '../../firestore.rules?raw';
 import { ResilientImage } from './ResilientImage';
 
 type AdminSection = 'orders' | 'edit_store';
@@ -112,6 +114,7 @@ interface AdminPanelProps {
   banners: Banner[];
   products: Product[];
   coupons: Coupon[];
+  reviews?: ProductReview[];
   onBackToStore: () => void;
 }
 
@@ -122,6 +125,7 @@ export function AdminPanel({
   banners,
   products,
   coupons,
+  reviews = [],
   onBackToStore,
 }: AdminPanelProps) {
   const [adminSection, setAdminSection] = useState<AdminSection>('orders');
@@ -130,6 +134,8 @@ export function AdminPanel({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+  const [rulesSyncNeeded, setRulesSyncNeeded] = useState(false);
+  const [copiedRules, setCopiedRules] = useState(false);
 
   // Inline Login form if user is not signed in
   const [loginEmail, setLoginEmail] = useState(ADMIN_EMAIL);
@@ -206,7 +212,6 @@ export function AdminPanel({
   const [prodTitle, setProdTitle] = useState('');
   const [prodOriginalPrice, setProdOriginalPrice] = useState('');
   const [prodOfferPrice, setProdOfferPrice] = useState('');
-  const [prodRating, setProdRating] = useState('4.5');
   const [prodImageUrl, setProdImageUrl] = useState('');
   const [prodImages, setProdImages] = useState<string[]>([]);
   const [uploadingImages, setUploadingImages] = useState(false);
@@ -820,7 +825,6 @@ export function AdminPanel({
     setProdTitle('');
     setProdOriginalPrice('');
     setProdOfferPrice('');
-    setProdRating('4.5');
     setProdImageUrl('');
     setProdImages([]);
     setProdSizes([...DRESS_SIZES]);
@@ -840,7 +844,6 @@ export function AdminPanel({
     setProdTitle(product.title);
     setProdOriginalPrice(String(product.originalPrice));
     setProdOfferPrice(String(product.offerPrice));
-    setProdRating(String(product.rating));
     const existingImages = getProductImages(product);
     setProdImages(existingImages);
     setProdImageUrl('');
@@ -957,9 +960,13 @@ export function AdminPanel({
     e.preventDefault();
     const title = sanitizePlainText(prodTitle, 160);
     const category = sanitizePlainText(prodCategory, 80);
-    const pendingUrl = prodImageUrl.trim();
+    const pendingUrl = prodImageUrl
+      .trim()
+      .replace(/^https?:\/\//i, (m) => m.toLowerCase());
     const finalImages = [
-      ...prodImages,
+      ...prodImages.map((img) =>
+        img.trim().replace(/^https?:\/\//i, (m) => m.toLowerCase())
+      ),
       ...(pendingUrl && prodImages.length < 4 ? [pendingUrl] : []),
     ]
       .slice(0, 4)
@@ -971,7 +978,6 @@ export function AdminPanel({
     const description = sanitizeMultilineText(prodDescription, 1200);
     const originalPrice = Math.round(Number(prodOriginalPrice));
     const offerPrice = Math.round(Number(prodOfferPrice));
-    const parsedRating = Number(prodRating);
 
     if (!category || !title) {
       showFeedback(
@@ -1002,16 +1008,21 @@ export function AdminPanel({
       );
       return;
     }
-    if (
-      !prodRating.trim() ||
-      !Number.isFinite(parsedRating) ||
-      parsedRating < 1 ||
-      parsedRating > 5
-    ) {
-      showFeedback('error', 'Please enter a valid rating between 1.0 and 5.0.');
-      return;
-    }
-    const rating = Math.round(parsedRating * 10) / 10;
+
+    const realReviewsForEdited = editingProductId
+      ? reviews.filter((r) => r.productId === editingProductId)
+      : [];
+    const rating =
+      realReviewsForEdited.length > 0
+        ? Math.round(
+            (realReviewsForEdited.reduce(
+              (sum, r) => sum + (Number(r.rating) || 0),
+              0
+            ) /
+              realReviewsForEdited.length) *
+              10
+          ) / 10
+        : 0;
 
     if (orderedSizes.length === 0) {
       showFeedback(
@@ -1105,8 +1116,20 @@ export function AdminPanel({
         });
         showFeedback('success', `Dress "${title}" published to storefront.`);
       }
+      setRulesSyncNeeded(false);
       resetProductForm();
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const errCode =
+        err && typeof err === 'object' && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      const isPermDenied =
+        errCode === 'permission-denied' ||
+        /permission|insufficient permissions/i.test(errMsg);
+      if (isPermDenied) {
+        setRulesSyncNeeded(true);
+      }
       console.error(
         'Firestore Error: ',
         JSON.stringify(
@@ -1119,7 +1142,9 @@ export function AdminPanel({
       );
       showFeedback(
         'error',
-        'Could not save dress product. Check Firestore write permissions.'
+        isPermDenied
+          ? 'Blocked by Firestore Rules. Click "Copy Latest Firestore Rules" above and publish them in Firebase Console.'
+          : 'Could not save dress product. Check Firestore write permissions.'
       );
     } finally {
       setSavingProduct(false);
@@ -1139,8 +1164,14 @@ export function AdminPanel({
         stockQuantity: 0,
         sizeQuantities: { S: 0, M: 0, L: 0, XL: 0 },
       });
+      setRulesSyncNeeded(false);
       showFeedback('success', `"${product.title}" marked Out of Stock.`);
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const isPermDenied = /permission|insufficient permissions/i.test(errMsg);
+      if (isPermDenied) {
+        setRulesSyncNeeded(true);
+      }
       console.error(
         'Firestore Error: ',
         JSON.stringify(
@@ -1151,7 +1182,12 @@ export function AdminPanel({
           )
         )
       );
-      showFeedback('error', `Could not update stock for "${product.title}".`);
+      showFeedback(
+        'error',
+        isPermDenied
+          ? 'Blocked by Firestore Rules. Click "Copy Latest Firestore Rules" above and publish them in Firebase Console.'
+          : `Could not update stock for "${product.title}".`
+      );
     } finally {
       setUpdatingStockProductId(null);
     }
@@ -1215,11 +1251,17 @@ export function AdminPanel({
       });
       setStockPromptProductId(null);
       setStockPromptSizeQtys({ S: '', M: '', L: '', XL: '' });
+      setRulesSyncNeeded(false);
       showFeedback(
         'success',
         `"${product.title}" moved to In Stock with ${totalQty} unit(s).`
       );
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const isPermDenied = /permission|insufficient permissions/i.test(errMsg);
+      if (isPermDenied) {
+        setRulesSyncNeeded(true);
+      }
       console.error(
         'Firestore Error: ',
         JSON.stringify(
@@ -1230,7 +1272,12 @@ export function AdminPanel({
           )
         )
       );
-      showFeedback('error', `Could not update stock for "${product.title}".`);
+      showFeedback(
+        'error',
+        isPermDenied
+          ? 'Blocked by Firestore Rules. Click "Copy Latest Firestore Rules" above and publish them in Firebase Console.'
+          : `Could not update stock for "${product.title}".`
+      );
     } finally {
       setUpdatingStockProductId(null);
     }
@@ -1663,7 +1710,7 @@ export function AdminPanel({
             title: 'Ivory Chanderi Zari Anarkali Gown',
             originalPrice: 2999,
             offerPrice: 1899,
-            rating: 4.6,
+            rating: 0,
             sizes: [...DRESS_SIZES],
             fabric: 'Pure Chanderi Silk Blend with Cotton Lining',
             aboutItem:
@@ -1678,7 +1725,7 @@ export function AdminPanel({
             title: 'Dusty Rose Pleated Chiffon Midi Dress',
             originalPrice: 2199,
             offerPrice: 1399,
-            rating: 4.4,
+            rating: 0,
             sizes: [...DRESS_SIZES],
             fabric: 'Lightweight Georgette Chiffon',
             aboutItem:
@@ -1692,7 +1739,7 @@ export function AdminPanel({
             title: 'Emerald Crepe Tailored Wrap Dress',
             originalPrice: 2499,
             offerPrice: 1599,
-            rating: 4.5,
+            rating: 0,
             sizes: [...DRESS_SIZES],
             fabric: 'Premium Matte Moss Crepe',
             aboutItem:
@@ -1724,7 +1771,13 @@ export function AdminPanel({
       }
 
       showFeedback('success', 'Starter boutique catalog loaded into Firestore.');
+      setRulesSyncNeeded(false);
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const isPermDenied = /permission|insufficient permissions/i.test(errMsg);
+      if (isPermDenied) {
+        setRulesSyncNeeded(true);
+      }
       console.error(
         'Firestore Error: ',
         JSON.stringify(
@@ -1733,7 +1786,9 @@ export function AdminPanel({
       );
       showFeedback(
         'error',
-        'Could not seed starter catalog. Check Firestore write rules.'
+        isPermDenied
+          ? 'Blocked by Firestore Rules. Click "Copy Latest Firestore Rules" above and publish them in Firebase Console.'
+          : 'Could not seed starter catalog. Check Firestore write rules.'
       );
     } finally {
       setSeeding(false);
@@ -1944,6 +1999,7 @@ export function AdminPanel({
                 setVerificationBusy(true);
                 try {
                   await user.reload();
+                  await auth.currentUser?.getIdToken(true);
                   if (!auth.currentUser?.emailVerified) {
                     setVerificationMessage(
                       'Email is still unverified. Click the link in your inbox or sign in with Google.'
@@ -2155,6 +2211,67 @@ export function AdminPanel({
           }`}
         >
           {statusMessage.text}
+        </div>
+      )}
+
+      {rulesSyncNeeded && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 space-y-2.5">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-xs sm:text-sm font-bold text-amber-950">
+                Update Required in Firebase Console → Firestore Rules
+              </p>
+              <p className="text-xs text-amber-900 mt-1">
+                Your Firebase project ({FIREBASE_PROJECT_ID}) blocked this write
+                because its published Firestore rules need the latest product
+                schema (allowing per-size{' '}
+                <code className="font-mono font-bold">sizeQuantities</code>).
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setRulesSyncNeeded(false)}
+              aria-label="Dismiss rules notice"
+              className="p-1 text-amber-800 hover:text-amber-950 cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(latestFirestoreRules);
+                  setCopiedRules(true);
+                  window.setTimeout(() => setCopiedRules(false), 3000);
+                } catch {
+                  // Clipboard unavailable
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-[#9f2089] hover:bg-[#821970] rounded-md cursor-pointer"
+            >
+              {copiedRules ? (
+                <Check className="w-3.5 h-3.5" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {copiedRules
+                  ? 'Copied Latest Firestore Rules!'
+                  : 'Copy Latest Firestore Rules'}
+              </span>
+            </button>
+            <a
+              href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/firestore/rules`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-amber-950 bg-white border border-amber-400 hover:bg-amber-100 rounded-md"
+            >
+              <span>Open Firebase Rules &amp; Publish</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
         </div>
       )}
 
@@ -2851,26 +2968,6 @@ export function AdminPanel({
               </p>
             )}
 
-            <div>
-              <label
-                htmlFor="prod-rating"
-                className="block text-xs font-semibold text-gray-700 mb-1"
-              >
-                Rating (out of 5) <span className="text-red-500">*</span>
-              </label>
-              <input
-                id="prod-rating"
-                type="number"
-                step="0.1"
-                min="1"
-                max="5"
-                required
-                value={prodRating}
-                onChange={(e) => setProdRating(e.target.value)}
-                className="w-full px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-300 rounded-md tabular-nums focus:outline-none focus:bg-white focus:border-[#9f2089]"
-              />
-            </div>
-
             {/* Mandatory Dress Sizes (S, M, L, XL) with Quantity Box Below Each */}
             <div className="space-y-2.5 bg-[#F8F8FA] border border-gray-200 rounded-lg p-3.5">
               <div className="flex items-center justify-between gap-2">
@@ -3189,6 +3286,17 @@ export function AdminPanel({
                   const outOfStock = isProductOutOfStock(p);
                   const isPromptOpen = stockPromptProductId === p.id;
                   const isUpdatingStock = updatingStockProductId === p.id;
+                  const productReviews = reviews.filter(
+                    (r) => r.productId === p.id
+                  );
+                  const realReviewCount = productReviews.length;
+                  const realAvgRating =
+                    realReviewCount > 0
+                      ? productReviews.reduce(
+                          (sum, r) => sum + (Number(r.rating) || 0),
+                          0
+                        ) / realReviewCount
+                      : 0;
 
                   return (
                     <div key={p.id} className="py-3.5 space-y-3">
@@ -3203,7 +3311,10 @@ export function AdminPanel({
                           </div>
                           <div className="min-w-0">
                             <p className="text-xs font-medium text-gray-500">
-                              {p.category} · {Number(p.rating).toFixed(1)} ★
+                              {p.category} ·{' '}
+                              {realReviewCount > 0
+                                ? `${realAvgRating.toFixed(1)} ★ (${realReviewCount} ${realReviewCount === 1 ? 'rating' : 'ratings'})`
+                                : 'No ratings yet'}
                               {p.fabric ? ` · ${p.fabric}` : ''} · Sizes:{' '}
                               {p.sizeQuantities
                                 ? getProductSizes(p)

@@ -11,7 +11,6 @@ import {
   calculateDiscountPercent,
   formatINR,
   getProductImages,
-  getProductReviewCount,
   isProductOutOfStock,
 } from '../utils/format';
 import { ResilientImage } from './ResilientImage';
@@ -46,11 +45,11 @@ export const ProductCard = memo(function ProductCard({
     product.originalPrice,
     product.offerPrice
   );
-  const safeRating = Math.min(
-    5,
-    Math.max(0, liveRating ?? (Number(product.rating) || 4.2))
-  );
-  const reviewCount = liveReviewCount ?? getProductReviewCount(product);
+  const reviewCount = liveReviewCount ?? 0;
+  const safeRating =
+    reviewCount > 0 && typeof liveRating === 'number'
+      ? Math.min(5, Math.max(0, liveRating))
+      : 0;
   const outOfStock = isProductOutOfStock(product);
 
   const matchingCoupons = coupons.filter(
@@ -238,18 +237,27 @@ export const ProductCard = memo(function ProductCard({
               )}
           </div>
 
-          {/* Green Rating Pill + Review Count */}
+          {/* Real Rating Pill + Rating Count */}
           <div className="flex items-center gap-1.5 mt-1.5 sm:mt-2">
-            <span className="inline-flex items-center gap-0.5 sm:gap-1 px-2 py-0.5 rounded-full bg-[#038D63] text-white text-[11px] sm:text-xs font-bold tabular-nums">
-              <span>{safeRating.toFixed(1)}</span>
-              <Star
-                className="w-2.5 h-2.5 sm:w-3 sm:h-3 fill-white text-white"
-                aria-hidden="true"
-              />
-            </span>
-            <span className="text-[11px] text-gray-500 tabular-nums">
-              ({reviewCount})
-            </span>
+            {reviewCount > 0 ? (
+              <>
+                <span className="inline-flex items-center gap-0.5 sm:gap-1 px-2 py-0.5 rounded-full bg-[#038D63] text-white text-[11px] sm:text-xs font-bold tabular-nums">
+                  <span>{safeRating.toFixed(1)}</span>
+                  <Star
+                    className="w-2.5 h-2.5 sm:w-3 sm:h-3 fill-white text-white"
+                    aria-hidden="true"
+                  />
+                </span>
+                <span className="text-[11px] text-gray-500 tabular-nums">
+                  ({reviewCount})
+                </span>
+              </>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-gray-400">
+                <Star className="w-3 h-3 text-gray-300" aria-hidden="true" />
+                <span>No ratings yet</span>
+              </span>
+            )}
           </div>
         </button>
 

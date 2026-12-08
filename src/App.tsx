@@ -72,7 +72,6 @@ import {
   formatINR,
   formatOrderDisplayId,
   getCustomerDeliveryMessage,
-  getProductReviewCount,
   isProductOutOfStock,
   isSafeHttpUrl,
   isSizeOutOfStock,
@@ -1207,15 +1206,9 @@ function StorefrontApp() {
     const result = new Map<string, { rating: number; count: number }>();
     for (const p of products) {
       const extra = sums.get(p.id);
-      const baseCount = getProductReviewCount(p);
       if (extra && extra.count > 0) {
-        const baseRating = Math.min(5, Math.max(0, Number(p.rating) || 4.4));
-        const totalCount = baseCount + extra.count;
-        const avg = Math.min(
-          5,
-          Math.max(1, (baseRating * baseCount + extra.sum) / Math.max(1, totalCount))
-        );
-        result.set(p.id, { rating: avg, count: totalCount });
+        const avg = Math.min(5, Math.max(1, extra.sum / extra.count));
+        result.set(p.id, { rating: avg, count: extra.count });
       }
     }
     return result;
@@ -1245,12 +1238,21 @@ function StorefrontApp() {
       list.sort((a, b) => b.offerPrice - a.offerPrice);
     } else if (sortBy === 'top_rated') {
       list = list
-        .filter((p) => Number(p.rating) >= 4.0)
-        .sort((a, b) => Number(b.rating) - Number(a.rating));
+        .filter((p) => (liveRatingByProductId.get(p.id)?.rating ?? 0) >= 4.0)
+        .sort((a, b) => {
+          const rDiff =
+            (liveRatingByProductId.get(b.id)?.rating ?? 0) -
+            (liveRatingByProductId.get(a.id)?.rating ?? 0);
+          if (rDiff !== 0) return rDiff;
+          return (
+            (liveRatingByProductId.get(b.id)?.count ?? 0) -
+            (liveRatingByProductId.get(a.id)?.count ?? 0)
+          );
+        });
     }
 
     return list;
-  }, [products, selectedCategory, searchQuery, sortBy]);
+  }, [products, selectedCategory, searchQuery, sortBy, liveRatingByProductId]);
 
   const liveWishlistItems = useMemo(
     () => wishlistItems.map((w) => products.find((p) => p.id === w.id) ?? w),
@@ -1588,6 +1590,7 @@ function StorefrontApp() {
             banners={allBanners.length > 0 ? allBanners : banners}
             products={products}
             coupons={coupons}
+            reviews={allReviews}
             onBackToStore={() => handleNavigate('storefront')}
           />
         ) : currentView === 'checkout' ? (
@@ -2014,6 +2017,7 @@ function StorefrontApp() {
 
       <ProductQuickViewModal
         product={liveQuickViewProduct}
+        reviews={allReviews}
         isWishlisted={
           liveQuickViewProduct
             ? wishlistIds.has(liveQuickViewProduct.id)

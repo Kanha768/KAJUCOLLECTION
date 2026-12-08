@@ -11,12 +11,11 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { DressSize, Product } from '../types';
+import { DressSize, Product, ProductReview } from '../types';
 import {
   calculateDiscountPercent,
   formatINR,
   getProductImages,
-  getProductReviewCount,
   getProductSizes,
   isProductOutOfStock,
   isSizeOutOfStock,
@@ -25,6 +24,7 @@ import { ResilientImage } from './ResilientImage';
 
 interface ProductQuickViewModalProps {
   product: Product | null;
+  reviews?: ProductReview[];
   isWishlisted: boolean;
   onClose: () => void;
   onToggleWishlist: (product: Product) => void;
@@ -34,6 +34,7 @@ interface ProductQuickViewModalProps {
 
 export function ProductQuickViewModal({
   product,
+  reviews = [],
   isWishlisted,
   onClose,
   onToggleWishlist,
@@ -75,8 +76,19 @@ export function ProductQuickViewModal({
     product.originalPrice,
     product.offerPrice
   );
-  const safeRating = Math.min(5, Math.max(0, Number(product.rating) || 4.2));
-  const reviewCount = getProductReviewCount(product);
+  const productReviews = reviews.filter((r) => r.productId === product.id);
+  const reviewCount = productReviews.length;
+  const safeRating =
+    reviewCount > 0
+      ? Math.min(
+          5,
+          Math.max(
+            1,
+            productReviews.reduce((sum, r) => sum + (Number(r.rating) || 0), 0) /
+              reviewCount
+          )
+        )
+      : 0;
   const outOfStock = isProductOutOfStock(product);
 
   const handleCheckPin = (e: FormEvent) => {
@@ -212,13 +224,22 @@ export function ProductQuickViewModal({
               </h2>
 
               <div className="flex flex-wrap items-center gap-2.5 mt-2.5">
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#038D63] text-white text-xs font-bold tabular-nums">
-                  <span>{safeRating.toFixed(1)}</span>
-                  <Star className="w-3 h-3 fill-white text-white" />
-                </span>
-                <span className="text-xs text-gray-500 tabular-nums">
-                  {reviewCount} Ratings &amp; Reviews
-                </span>
+                {reviewCount > 0 ? (
+                  <>
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#038D63] text-white text-xs font-bold tabular-nums">
+                      <span>{safeRating.toFixed(1)}</span>
+                      <Star className="w-3 h-3 fill-white text-white" />
+                    </span>
+                    <span className="text-xs text-gray-500 tabular-nums">
+                      {reviewCount} {reviewCount === 1 ? 'rating' : 'ratings'}
+                    </span>
+                  </>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-gray-500">
+                    <Star className="w-3.5 h-3.5 text-gray-300" />
+                    <span>No ratings yet</span>
+                  </span>
+                )}
               </div>
             </div>
 

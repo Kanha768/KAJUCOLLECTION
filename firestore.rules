@@ -36,10 +36,10 @@ service cloud.firestore {
     function isSafeImageString(val) {
       return val is string &&
         val.size() > 0 &&
-        val.size() <= 500000 &&
-        (val.matches('^https?://[^\\s]+$') ||
+        val.size() <= 750000 &&
+        (val.matches('(?i)^https?://[^\\s]+$') ||
          val.matches('^/src/assets/[^\\s]+$') ||
-         val.matches('^data:image/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$'));
+         val.matches('^data:image/(?i)(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$'));
     }
 
     function isValidCategoryData(data) {

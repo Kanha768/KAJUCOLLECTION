@@ -234,11 +234,7 @@ export function getProductReviewCount(product: Product): number {
   if (typeof product.reviewCount === 'number' && product.reviewCount > 0) {
     return product.reviewCount;
   }
-  let hash = 0;
-  for (let i = 0; i < product.id.length; i++) {
-    hash = (hash * 31 + product.id.charCodeAt(i)) % 1000;
-  }
-  return 64 + (hash % 320);
+  return 0;
 }
 
 export function compressImageFileToDataUrl(
