@@ -8,7 +8,6 @@ import {
   query,
   serverTimestamp,
   setDoc,
-  updateDoc,
   where,
 } from 'firebase/firestore';
 import {
@@ -44,12 +43,45 @@ import { ResilientImage } from './ResilientImage';
 
 const LOCAL_ORDERS_KEY = 'kaju_collection_local_orders_v1';
 const LOCAL_REVIEWS_KEY = 'kaju_collection_reviews_v1';
-const RATING_LABELS: Record<number, string> = {
-  1: 'Poor',
-  2: 'Fair',
-  3: 'Good',
-  4: 'Very Good',
-  5: 'Excellent',
+
+interface RatingVisualMeta {
+  label: string;
+  textClass: string;
+  badgeClass: string;
+  starClass: string;
+}
+
+const RATING_META: Record<number, RatingVisualMeta> = {
+  1: {
+    label: 'Poor',
+    textClass: 'text-red-700',
+    badgeClass: 'bg-red-700 text-white',
+    starClass: 'text-red-700 fill-red-700',
+  },
+  2: {
+    label: 'Fair',
+    textClass: 'text-red-400',
+    badgeClass: 'bg-red-400 text-white',
+    starClass: 'text-red-400 fill-red-400',
+  },
+  3: {
+    label: 'Good',
+    textClass: 'text-green-500',
+    badgeClass: 'bg-green-500 text-white',
+    starClass: 'text-green-500 fill-green-500',
+  },
+  4: {
+    label: 'Very Good',
+    textClass: 'text-green-700',
+    badgeClass: 'bg-green-700 text-white',
+    starClass: 'text-green-700 fill-green-700',
+  },
+  5: {
+    label: 'Excellent',
+    textClass: 'text-green-800',
+    badgeClass: 'bg-green-800 text-white',
+    starClass: 'text-green-800 fill-green-800',
+  },
 };
 
 interface OrderHistoryListProps {
@@ -106,7 +138,7 @@ export function OrderHistoryList({
   const [localRefreshTick, setLocalRefreshTick] = useState(0);
   const [cloudReviews, setCloudReviews] = useState<ProductReview[]>([]);
   const [editingRatingKey, setEditingRatingKey] = useState<string | null>(null);
-  const [draftRating, setDraftRating] = useState<number>(5);
+  const [draftRating, setDraftRating] = useState<number>(0);
   const [draftComment, setDraftComment] = useState<string>('');
   const [savingRatingKey, setSavingRatingKey] = useState<string | null>(null);
   const [ratingFeedback, setRatingFeedback] = useState<{
@@ -332,12 +364,18 @@ export function OrderHistoryList({
 
   const handleOpenRatingEditor = (
     itemKey: string,
-    initialStars?: number,
-    existingComment?: string
+    initialStars?: number
   ) => {
+    if (reviewsByItemKey.has(itemKey)) {
+      return;
+    }
     setEditingRatingKey(itemKey);
-    setDraftRating(initialStars ? Math.min(5, Math.max(1, initialStars)) : 5);
-    setDraftComment(existingComment || '');
+    setDraftRating(
+      initialStars && initialStars >= 1 && initialStars <= 5
+        ? Math.round(initialStars)
+        : 0
+    );
+    setDraftComment('');
     setRatingFeedback(null);
   };
 
@@ -348,6 +386,24 @@ export function OrderHistoryList({
   ) => {
     if (!user?.uid) return;
     const itemKey = `${order.id}__${productId}`;
+    if (reviewsByItemKey.has(itemKey)) {
+      setEditingRatingKey(null);
+      setRatingFeedback({
+        key: itemKey,
+        type: 'error',
+        text: 'Rating already submitted. Ratings cannot be edited once submitted.',
+      });
+      return;
+    }
+    if (draftRating < 1 || draftRating > 5) {
+      setRatingFeedback({
+        key: itemKey,
+        type: 'error',
+        text: 'Please tap a star (1 to 5) before submitting your rating.',
+      });
+      return;
+    }
+
     const safeStars = Math.min(5, Math.max(1, Math.round(draftRating)));
     const safeComment = sanitizePlainText(draftComment, 600);
     const customerName = sanitizePlainText(
@@ -359,29 +415,20 @@ export function OrderHistoryList({
       .replace(/[^a-zA-Z0-9_-]/g, '_')
       .slice(0, 128);
 
-    const existing = reviewsByItemKey.get(itemKey);
     setSavingRatingKey(itemKey);
     setRatingFeedback(null);
 
     try {
-      if (existing?.inCloud) {
-        await updateDoc(doc(db, 'reviews', reviewId), {
-          rating: safeStars,
-          comment: safeComment,
-          customerName,
-        });
-      } else {
-        await setDoc(doc(db, 'reviews', reviewId), {
-          orderId: order.id,
-          productId,
-          productTitle: safeTitle,
-          userId: user.uid,
-          customerName,
-          rating: safeStars,
-          comment: safeComment,
-          createdAt: serverTimestamp(),
-        });
-      }
+      await setDoc(doc(db, 'reviews', reviewId), {
+        orderId: order.id,
+        productId,
+        productTitle: safeTitle,
+        userId: user.uid,
+        customerName,
+        rating: safeStars,
+        comment: safeComment,
+        createdAt: serverTimestamp(),
+      });
     } catch (err) {
       console.warn('Cloud rating sync deferred to local storage:', err);
     }
@@ -411,7 +458,7 @@ export function OrderHistoryList({
       setRatingFeedback({
         key: itemKey,
         type: 'success',
-        text: `Thank you! Your ${safeStars}★ rating has been saved.`,
+        text: `Thank you! Your ${safeStars}★ (${RATING_META[safeStars]?.label || 'Rated'}) rating has been submitted.`,
       });
     } catch {
       setRatingFeedback({
@@ -717,77 +764,105 @@ export function OrderHistoryList({
                               : 'bg-[#fdf2fa]/70 border-[#f2c6ea]'
                           }`}
                         >
-                          {!isEditingThis ? (
+                          {!isEditingThis || existingReview ? (
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               {existingReview ? (
-                                <div className="space-y-0.5 min-w-0">
-                                  <div className="flex items-center gap-2">
-                                    <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-[#038D63] text-white text-[11px] font-bold tabular-nums">
-                                      <span>{existingReview.rating}.0</span>
-                                      <Star
-                                        className="w-3 h-3 fill-white text-white"
-                                        aria-hidden="true"
-                                      />
-                                    </span>
-                                    <span className="text-xs font-semibold text-gray-800">
-                                      Your Rating ·{' '}
-                                      {RATING_LABELS[existingReview.rating] ||
-                                        'Rated'}
-                                    </span>
-                                  </div>
-                                  {existingReview.comment && (
-                                    <p className="text-[11px] text-gray-600 line-clamp-2">
-                                      “{existingReview.comment}”
-                                    </p>
-                                  )}
-                                </div>
+                                (() => {
+                                  const meta =
+                                    RATING_META[existingReview.rating] ||
+                                    RATING_META[5];
+                                  return (
+                                    <div className="space-y-1 min-w-0 flex-1">
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          <span
+                                            className={`inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[11px] font-bold tabular-nums ${meta.badgeClass}`}
+                                          >
+                                            <span>{existingReview.rating}.0</span>
+                                            <Star
+                                              className="w-3 h-3 fill-white text-white"
+                                              aria-hidden="true"
+                                            />
+                                          </span>
+                                          <div
+                                            className="inline-flex items-center gap-0.5"
+                                            aria-label={`Rated ${existingReview.rating} out of 5 stars`}
+                                          >
+                                            {[1, 2, 3, 4, 5].map((star) => {
+                                              const filled =
+                                                star <= existingReview.rating;
+                                              return (
+                                                <Star
+                                                  key={star}
+                                                  className={`w-4 h-4 ${
+                                                    filled
+                                                      ? meta.starClass
+                                                      : 'text-gray-300 fill-none'
+                                                  }`}
+                                                  aria-hidden="true"
+                                                />
+                                              );
+                                            })}
+                                          </div>
+                                          <span
+                                            className={`text-xs font-bold ${meta.textClass}`}
+                                          >
+                                            {meta.label}
+                                          </span>
+                                        </div>
+                                        <span className="text-[11px] font-semibold text-gray-500">
+                                          Rating Submitted
+                                        </span>
+                                      </div>
+                                      {existingReview.comment && (
+                                        <p className="text-[11px] text-gray-600 line-clamp-2">
+                                          “{existingReview.comment}”
+                                        </p>
+                                      )}
+                                    </div>
+                                  );
+                                })()
                               ) : (
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="text-xs font-bold text-gray-900">
-                                    Rate this product:
-                                  </span>
-                                  <div
-                                    className="inline-flex items-center gap-0.5"
-                                    role="group"
-                                    aria-label={`Rate ${item.title}`}
-                                  >
-                                    {[1, 2, 3, 4, 5].map((star) => (
-                                      <button
-                                        key={star}
-                                        type="button"
-                                        onClick={() =>
-                                          handleOpenRatingEditor(
-                                            ratingKey,
-                                            star
-                                          )
-                                        }
-                                        aria-label={`Give ${star} star${star > 1 ? 's' : ''} to ${item.title}`}
-                                        className="p-1 text-amber-400 hover:text-amber-500 hover:scale-110 transition-all cursor-pointer"
-                                      >
-                                        <Star className="w-4 h-4 fill-current" />
-                                      </button>
-                                    ))}
+                                <>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-xs font-bold text-gray-900">
+                                      Rate this product:
+                                    </span>
+                                    <div
+                                      className="inline-flex items-center gap-0.5"
+                                      role="group"
+                                      aria-label={`Rate ${item.title}`}
+                                    >
+                                      {[1, 2, 3, 4, 5].map((star) => (
+                                        <button
+                                          key={star}
+                                          type="button"
+                                          onClick={() =>
+                                            handleOpenRatingEditor(
+                                              ratingKey,
+                                              star
+                                            )
+                                          }
+                                          aria-label={`Give ${star} star${star > 1 ? 's' : ''} to ${item.title}`}
+                                          className="p-1 text-gray-400 hover:text-amber-500 hover:scale-110 transition-all cursor-pointer"
+                                        >
+                                          <Star className="w-4 h-4 fill-none" />
+                                        </button>
+                                      ))}
+                                    </div>
                                   </div>
-                                </div>
-                              )}
 
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleOpenRatingEditor(
-                                    ratingKey,
-                                    existingReview?.rating || 5,
-                                    existingReview?.comment
-                                  )
-                                }
-                                className={
-                                  existingReview
-                                    ? 'text-[11px] font-bold text-[#9f2089] hover:underline cursor-pointer shrink-0'
-                                    : 'px-3 py-1.5 text-[11px] font-bold text-white bg-[#9f2089] hover:bg-[#821970] rounded-md transition-colors cursor-pointer shrink-0'
-                                }
-                              >
-                                {existingReview ? 'Edit Rating' : 'Give Rating'}
-                              </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleOpenRatingEditor(ratingKey)
+                                    }
+                                    className="px-3 py-1.5 text-[11px] font-bold text-white bg-[#9f2089] hover:bg-[#821970] rounded-md transition-colors cursor-pointer shrink-0"
+                                  >
+                                    Give Rating
+                                  </button>
+                                </>
+                              )}
                             </div>
                           ) : (
                             <div className="space-y-2.5">
@@ -795,10 +870,18 @@ export function OrderHistoryList({
                                 <span className="text-xs font-bold text-gray-800">
                                   Rate {item.title}
                                 </span>
-                                <span className="text-[11px] font-bold text-amber-700">
-                                  {draftRating} ★ ·{' '}
-                                  {RATING_LABELS[draftRating] || 'Rated'}
-                                </span>
+                                {draftRating > 0 && RATING_META[draftRating] ? (
+                                  <span
+                                    className={`text-xs font-bold ${RATING_META[draftRating].textClass}`}
+                                  >
+                                    {draftRating} ★ ·{' '}
+                                    {RATING_META[draftRating].label}
+                                  </span>
+                                ) : (
+                                  <span className="text-[11px] font-medium text-gray-500">
+                                    Tap a star to rate
+                                  </span>
+                                )}
                               </div>
 
                               <div
@@ -807,21 +890,33 @@ export function OrderHistoryList({
                                 aria-label={`Select star rating for ${item.title}`}
                               >
                                 {[1, 2, 3, 4, 5].map((star) => {
-                                  const active = star <= draftRating;
+                                  const active =
+                                    draftRating > 0 && star <= draftRating;
+                                  const activeMeta =
+                                    draftRating > 0
+                                      ? RATING_META[draftRating]
+                                      : null;
                                   return (
                                     <button
                                       key={star}
                                       type="button"
-                                      onClick={() => setDraftRating(star)}
+                                      onClick={() => {
+                                        setDraftRating(star);
+                                        if (ratingFeedback?.key === ratingKey) {
+                                          setRatingFeedback(null);
+                                        }
+                                      }}
                                       aria-label={`${star} star${star > 1 ? 's' : ''}`}
                                       aria-pressed={draftRating === star}
-                                      className={`p-1.5 rounded-md transition-colors cursor-pointer ${
-                                        active
-                                          ? 'text-amber-500 bg-amber-50'
-                                          : 'text-gray-300 hover:text-amber-400'
-                                      }`}
+                                      className="p-1.5 rounded-md transition-colors cursor-pointer hover:bg-gray-100"
                                     >
-                                      <Star className="w-5 h-5 fill-current" />
+                                      <Star
+                                        className={`w-5 h-5 ${
+                                          active && activeMeta
+                                            ? activeMeta.starClass
+                                            : 'text-gray-400 fill-none'
+                                        }`}
+                                      />
                                     </button>
                                   );
                                 })}
@@ -851,11 +946,7 @@ export function OrderHistoryList({
                                   }
                                   className="px-3.5 py-1.5 text-xs font-bold text-white bg-[#9f2089] hover:bg-[#821970] disabled:opacity-60 rounded-md cursor-pointer"
                                 >
-                                  {isSavingThis
-                                    ? 'Saving...'
-                                    : existingReview
-                                      ? 'Update Rating'
-                                      : 'Submit Rating'}
+                                  {isSavingThis ? 'Saving...' : 'Submit Rating'}
                                 </button>
                                 <button
                                   type="button"

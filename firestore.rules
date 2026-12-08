@@ -330,17 +330,7 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/orders/$(incoming().orderId)) &&
         get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.userId == request.auth.uid &&
         get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.status == 'Delivered';
-      allow update: if isSignedIn() &&
-        isValidId(reviewId) &&
-        existing().userId == request.auth.uid &&
-        isValidReviewData(incoming()) &&
-        incoming().orderId == existing().orderId &&
-        incoming().productId == existing().productId &&
-        incoming().userId == existing().userId &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'rating', 'comment', 'customerName'
-        ]);
+      allow update: if false;
       allow delete: if isAdmin() && isValidId(reviewId);
     }
   }
