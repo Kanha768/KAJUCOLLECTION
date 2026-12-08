@@ -14,14 +14,19 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   updateDoc,
 } from 'firebase/firestore';
 import {
   CheckCircle2,
   Clock,
+  Download,
+  ExternalLink,
+  FileText,
   FolderPlus,
   Image as ImageIcon,
+  Link2,
   Lock,
   Package,
   Pencil,
@@ -34,6 +39,7 @@ import {
   Truck,
   Upload,
   X,
+  XCircle,
 } from 'lucide-react';
 import {
   ADMIN_EMAIL,
@@ -47,6 +53,8 @@ import {
   Banner,
   Category,
   Coupon,
+  CouponPaymentScope,
+  DeliveryHistoryEntry,
   Order,
   OrderStatus,
   PaymentMode,
@@ -58,8 +66,17 @@ import {
   formatINR,
   formatOrderDisplayId,
   getBannerImages,
+  getOrderInvoiceNumber,
+  getOrderLabelNumber,
   getProductImages,
+  isProductOutOfStock,
+  isSafeHttpUrl,
+  normalizeTrackingUrl,
 } from '../utils/format';
+import {
+  downloadShippingLabelPdf,
+  downloadTaxInvoicePdf,
+} from '../utils/pdfDocuments';
 import { ResilientImage } from './ResilientImage';
 
 type AdminSection = 'orders' | 'edit_store';
@@ -132,12 +149,26 @@ export function AdminPanel({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [prodFabric, setProdFabric] = useState('');
   const [prodDescription, setProdDescription] = useState('');
+  const [prodInStock, setProdInStock] = useState(true);
+  const [prodStockQuantity, setProdStockQuantity] = useState('10');
   const [savingProduct, setSavingProduct] = useState(false);
+
+  // Catalog quick stock toggle & restock quantity prompt
+  const [stockPromptProductId, setStockPromptProductId] = useState<
+    string | null
+  >(null);
+  const [stockPromptQty, setStockPromptQty] = useState('');
+  const [stockPromptError, setStockPromptError] = useState<string | null>(null);
+  const [updatingStockProductId, setUpdatingStockProductId] = useState<
+    string | null
+  >(null);
 
   // Section 4: Add Coupon
   const [couponCode, setCouponCode] = useState('');
   const [couponDiscount, setCouponDiscount] = useState('');
   const [couponCategory, setCouponCategory] = useState('all');
+  const [couponPaymentMode, setCouponPaymentMode] =
+    useState<CouponPaymentScope>('both');
   const [savingCoupon, setSavingCoupon] = useState(false);
 
   // Section 5: Orders Management
@@ -145,6 +176,15 @@ export function AdminPanel({
   const [ordersLoading, setOrdersLoading] = useState(true);
   const [ordersError, setOrdersError] = useState<string | null>(null);
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
+  const [orderSectionFilter, setOrderSectionFilter] = useState<
+    'All' | OrderStatus
+  >('All');
+  const [trackingDrafts, setTrackingDrafts] = useState<Record<string, string>>(
+    {}
+  );
+  const [trackingErrors, setTrackingErrors] = useState<
+    Record<string, string | undefined>
+  >({});
 
   // Starter catalog action
   const [seeding, setSeeding] = useState(false);
@@ -185,6 +225,9 @@ export function AdminPanel({
           return {
             id: docSnap.id,
             customerName: String(data.customerName || ''),
+            phoneNumber: data.phoneNumber
+              ? String(data.phoneNumber)
+              : undefined,
             whatsappNumber: String(data.whatsappNumber || ''),
             address: String(data.address || ''),
             houseStreet: data.houseStreet ? String(data.houseStreet) : undefined,
@@ -197,9 +240,33 @@ export function AdminPanel({
             discountAmount: Number(data.discountAmount) || 0,
             couponCode: data.couponCode ? String(data.couponCode) : null,
             totalAmount: Number(data.totalAmount) || 0,
-            status: (['Pending', 'Shipped', 'Delivered'].includes(data.status)
+            status: ([
+              'Pending',
+              'Accepted',
+              'Rejected',
+              'Shipped',
+              'Delivered',
+            ].includes(data.status)
               ? data.status
               : 'Pending') as OrderStatus,
+            trackingUrl: isSafeHttpUrl(data.trackingUrl)
+              ? String(data.trackingUrl).trim()
+              : undefined,
+            labelNumber: data.labelNumber
+              ? String(data.labelNumber)
+              : undefined,
+            invoiceNumber: data.invoiceNumber
+              ? String(data.invoiceNumber)
+              : undefined,
+            lastUpdatedAt:
+              typeof data.lastUpdatedAt === 'number'
+                ? data.lastUpdatedAt
+                : undefined,
+            deliveryHistory: Array.isArray(data.deliveryHistory)
+              ? (data.deliveryHistory as DeliveryHistoryEntry[])
+              : undefined,
+            acceptedAt: data.acceptedAt,
+            shippedAt: data.shippedAt,
             createdAt: data.createdAt,
           };
         });
@@ -218,6 +285,44 @@ export function AdminPanel({
 
     return unsubscribe;
   }, [authReady, authorized]);
+
+  const getTimestampMillis = (ts: unknown): number => {
+    if (!ts) return 0;
+    if (typeof ts === 'number') return ts;
+    if (typeof ts === 'object') {
+      const maybeTs = ts as { toMillis?: () => number; seconds?: number };
+      if (typeof maybeTs.toMillis === 'function') return maybeTs.toMillis();
+      if (typeof maybeTs.seconds === 'number') return maybeTs.seconds * 1000;
+    }
+    return 0;
+  };
+
+  const syncOrderToLocalStorage = (
+    orderId: string,
+    patch: Partial<Order>
+  ) => {
+    try {
+      const localKey = 'kaju_collection_local_orders_v1';
+      const raw = window.localStorage.getItem(localKey);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return;
+      let changed = false;
+      const updated = parsed.map((o: Order) => {
+        if (o && o.id === orderId) {
+          changed = true;
+          return { ...o, ...patch };
+        }
+        return o;
+      });
+      if (changed) {
+        window.localStorage.setItem(localKey, JSON.stringify(updated));
+        window.dispatchEvent(new Event('kaju-orders-updated'));
+      }
+    } catch {
+      // Ignore storage quota issues
+    }
+  };
 
   const showFeedback = (type: 'success' | 'error', text: string) => {
     setStatusMessage({ type, text });
@@ -531,10 +636,13 @@ export function AdminPanel({
     setProdImages([]);
     setProdFabric('');
     setProdDescription('');
+    setProdInStock(true);
+    setProdStockQuantity('10');
     setProdCategory(categories[0]?.name || '');
   };
 
   const handleStartEditProduct = (product: Product) => {
+    const outOfStock = isProductOutOfStock(product);
     setEditingProductId(product.id);
     setProdCategory(product.category);
     setProdTitle(product.title);
@@ -546,6 +654,14 @@ export function AdminPanel({
     setProdImageUrl('');
     setProdFabric(product.fabric || '');
     setProdDescription(product.description || '');
+    setProdInStock(!outOfStock);
+    setProdStockQuantity(
+      outOfStock
+        ? '0'
+        : typeof product.stockQuantity === 'number'
+          ? String(product.stockQuantity)
+          : '10'
+    );
     setAdminSection('edit_store');
     setActiveTab('products');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -645,6 +761,18 @@ export function AdminPanel({
       return;
     }
 
+    const parsedStockQty = Math.floor(Number(prodStockQuantity));
+    if (
+      prodInStock &&
+      (!Number.isFinite(parsedStockQty) || parsedStockQty < 1)
+    ) {
+      showFeedback(
+        'error',
+        'Please enter a stock quantity of 1 or more when product is In Stock.'
+      );
+      return;
+    }
+
     setSavingProduct(true);
     try {
       const payload = {
@@ -657,6 +785,8 @@ export function AdminPanel({
         imageUrls: finalImages,
         fabric: fabric || '',
         description: description || '',
+        inStock: prodInStock,
+        stockQuantity: prodInStock ? parsedStockQty : 0,
       };
 
       if (editingProductId) {
@@ -690,6 +820,83 @@ export function AdminPanel({
     }
   };
 
+  const handleMarkProductOutOfStock = async (product: Product) => {
+    setUpdatingStockProductId(product.id);
+    if (stockPromptProductId === product.id) {
+      setStockPromptProductId(null);
+      setStockPromptQty('');
+      setStockPromptError(null);
+    }
+    try {
+      await updateDoc(doc(db, 'products', product.id), {
+        inStock: false,
+        stockQuantity: 0,
+      });
+      showFeedback('success', `"${product.title}" marked Out of Stock.`);
+    } catch (err) {
+      console.error(
+        'Firestore Error: ',
+        JSON.stringify(
+          buildFirestoreErrorInfo(
+            err,
+            OperationType.UPDATE,
+            `products/${product.id}`
+          )
+        )
+      );
+      showFeedback('error', `Could not update stock for "${product.title}".`);
+    } finally {
+      setUpdatingStockProductId(null);
+    }
+  };
+
+  const handleOpenInStockPrompt = (product: Product) => {
+    setStockPromptProductId(product.id);
+    setStockPromptQty(
+      typeof product.stockQuantity === 'number' && product.stockQuantity > 0
+        ? String(product.stockQuantity)
+        : ''
+    );
+    setStockPromptError(null);
+  };
+
+  const handleConfirmInStockQuantity = async (product: Product) => {
+    const qty = Math.floor(Number(stockPromptQty));
+    if (!stockPromptQty.trim() || !Number.isFinite(qty) || qty < 1) {
+      setStockPromptError('Please enter a valid quantity (1 or more).');
+      return;
+    }
+
+    setUpdatingStockProductId(product.id);
+    setStockPromptError(null);
+    try {
+      await updateDoc(doc(db, 'products', product.id), {
+        inStock: true,
+        stockQuantity: qty,
+      });
+      setStockPromptProductId(null);
+      setStockPromptQty('');
+      showFeedback(
+        'success',
+        `"${product.title}" moved to In Stock with ${qty} unit(s).`
+      );
+    } catch (err) {
+      console.error(
+        'Firestore Error: ',
+        JSON.stringify(
+          buildFirestoreErrorInfo(
+            err,
+            OperationType.UPDATE,
+            `products/${product.id}`
+          )
+        )
+      );
+      showFeedback('error', `Could not update stock for "${product.title}".`);
+    } finally {
+      setUpdatingStockProductId(null);
+    }
+  };
+
   const handleAddCoupon = async (e: FormEvent) => {
     e.preventDefault();
     const code = couponCode.trim().toUpperCase();
@@ -713,11 +920,13 @@ export function AdminPanel({
         code,
         discountPercent: Math.round(discountPercent),
         applicableCategory: couponCategory || 'all',
+        applicablePaymentMode: couponPaymentMode,
         createdAt: serverTimestamp(),
       });
       setCouponCode('');
       setCouponDiscount('');
       setCouponCategory('all');
+      setCouponPaymentMode('both');
       showFeedback('success', `Coupon "${code}" created.`);
     } catch (err) {
       console.error(
@@ -761,14 +970,156 @@ export function AdminPanel({
     }
   };
 
+  const appendDeliveryHistory = (
+    existingOrder: Order | undefined,
+    entry: DeliveryHistoryEntry
+  ): DeliveryHistoryEntry[] => {
+    const prev = Array.isArray(existingOrder?.deliveryHistory)
+      ? existingOrder.deliveryHistory
+      : [];
+    if (prev.length === 0 && existingOrder) {
+      const createdMs =
+        getTimestampMillis(existingOrder.createdAt) || entry.timestamp;
+      return [
+        {
+          status: 'Pending',
+          message: 'Order placed successfully.',
+          timestamp: createdMs,
+        },
+        entry,
+      ];
+    }
+    return [...prev, entry];
+  };
+
   const handleUpdateOrderStatus = async (
     orderId: string,
-    newStatus: OrderStatus
+    newStatus: OrderStatus,
+    extraFields?: { trackingUrl?: string }
   ) => {
+    const existingOrder = orders.find((o) => o.id === orderId);
+    const nowMs = Date.now();
+    const statusMessages: Record<OrderStatus, string> = {
+      Pending: 'Order placed successfully.',
+      Accepted: 'Order accepted and confirmed.',
+      Rejected: 'Order cancelled by the store.',
+      Shipped: extraFields?.trackingUrl
+        ? 'Order shipped. Now you can track your order.'
+        : 'Order shipped via courier.',
+      Delivered: 'Order delivered successfully.',
+    };
+
+    const nextEntry: DeliveryHistoryEntry = {
+      status: newStatus,
+      message: statusMessages[newStatus],
+      timestamp: nowMs,
+      ...(extraFields?.trackingUrl
+        ? { trackingUrl: extraFields.trackingUrl }
+        : {}),
+    };
+
     setUpdatingOrderId(orderId);
     try {
-      await updateDoc(doc(db, 'orders', orderId), { status: newStatus });
-      showFeedback('success', `Order updated to ${newStatus}.`);
+      const patch: Record<string, unknown> = {
+        status: newStatus,
+        lastUpdatedAt: nowMs,
+        deliveryHistory: appendDeliveryHistory(existingOrder, nextEntry),
+      };
+      if (existingOrder) {
+        patch.labelNumber = getOrderLabelNumber(
+          existingOrder.id,
+          existingOrder.labelNumber
+        );
+        patch.invoiceNumber = getOrderInvoiceNumber(
+          existingOrder.id,
+          existingOrder.invoiceNumber
+        );
+      }
+      if (newStatus === 'Accepted') {
+        patch.acceptedAt = nowMs;
+      } else if (newStatus === 'Shipped') {
+        patch.shippedAt = nowMs;
+      }
+      if (extraFields?.trackingUrl) {
+        patch.trackingUrl = extraFields.trackingUrl;
+      }
+
+      let deductedCount = 0;
+      let becameOutOfStockCount = 0;
+
+      if (
+        newStatus === 'Accepted' &&
+        existingOrder &&
+        existingOrder.status === 'Pending'
+      ) {
+        const qtyByProductId = new Map<string, number>();
+        for (const item of existingOrder.items) {
+          if (!item.productId) continue;
+          const itemQty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+          qtyByProductId.set(
+            item.productId,
+            (qtyByProductId.get(item.productId) || 0) + itemQty
+          );
+        }
+
+        const orderRef = doc(db, 'orders', orderId);
+        await runTransaction(db, async (tx) => {
+          const orderSnap = await tx.get(orderRef);
+          const productReads: {
+            ref: ReturnType<typeof doc>;
+            orderedQty: number;
+            snap: Awaited<ReturnType<typeof tx.get>>;
+          }[] = [];
+
+          for (const [productId, orderedQty] of qtyByProductId.entries()) {
+            const prodRef = doc(db, 'products', productId);
+            const prodSnap = await tx.get(prodRef);
+            productReads.push({ ref: prodRef, orderedQty, snap: prodSnap });
+          }
+
+          const currentOrderStatus = orderSnap.exists()
+            ? orderSnap.data()?.status
+            : existingOrder.status;
+
+          tx.update(orderRef, patch);
+
+          if (currentOrderStatus === 'Pending') {
+            for (const entry of productReads) {
+              if (!entry.snap.exists()) continue;
+              const pdata = entry.snap.data() as Record<string, unknown>;
+              if (typeof pdata?.stockQuantity === 'number') {
+                const currentQty = Math.max(
+                  0,
+                  Math.floor(pdata.stockQuantity)
+                );
+                const nextQty = Math.max(0, currentQty - entry.orderedQty);
+                tx.update(entry.ref, {
+                  stockQuantity: nextQty,
+                  inStock: nextQty > 0,
+                });
+                deductedCount += 1;
+                if (nextQty === 0) {
+                  becameOutOfStockCount += 1;
+                }
+              }
+            }
+          }
+        });
+      } else {
+        await updateDoc(doc(db, 'orders', orderId), patch);
+      }
+
+      syncOrderToLocalStorage(orderId, patch as Partial<Order>);
+      const stockSuffix =
+        deductedCount > 0
+          ? becameOutOfStockCount > 0
+            ? ` Stock deducted (${becameOutOfStockCount} item(s) now Out of Stock).`
+            : ' Catalog stock quantity updated.'
+          : '';
+      showFeedback(
+        'success',
+        `Order #${formatOrderDisplayId(orderId)} updated to ${newStatus}.${stockSuffix}`
+      );
     } catch (err) {
       console.error(
         'Firestore Error: ',
@@ -781,6 +1132,99 @@ export function AdminPanel({
         )
       );
       showFeedback('error', 'Failed to update order status.');
+    } finally {
+      setUpdatingOrderId(null);
+    }
+  };
+
+  const handleMoveToShippedWithTracking = async (order: Order) => {
+    const raw = (trackingDrafts[order.id] ?? order.trackingUrl ?? '').trim();
+    const normalized = raw ? normalizeTrackingUrl(raw) : null;
+    if (!raw || !normalized) {
+      const msg = !raw
+        ? 'Courier tracking link is required before shipping this order.'
+        : 'Please enter a valid tracking link starting with https:// or http:// (letters or numbers alone are not allowed).';
+      setTrackingErrors((prev) => ({ ...prev, [order.id]: msg }));
+      showFeedback('error', msg);
+      const inputEl = document.getElementById(`tracking-${order.id}`);
+      if (inputEl instanceof HTMLInputElement) {
+        inputEl.focus();
+      }
+      return;
+    }
+
+    setTrackingErrors((prev) => {
+      const next = { ...prev };
+      delete next[order.id];
+      return next;
+    });
+    await handleUpdateOrderStatus(order.id, 'Shipped', {
+      trackingUrl: normalized,
+    });
+    setTrackingDrafts((prev) => {
+      const next = { ...prev };
+      delete next[order.id];
+      return next;
+    });
+  };
+
+  const handleSaveTrackingUrlOnly = async (order: Order) => {
+    const raw = (trackingDrafts[order.id] ?? order.trackingUrl ?? '').trim();
+    const normalized = normalizeTrackingUrl(raw);
+    if (!normalized) {
+      const msg =
+        'Please enter a valid tracking link starting with https:// or http:// (letters or numbers alone are not allowed).';
+      setTrackingErrors((prev) => ({ ...prev, [order.id]: msg }));
+      showFeedback('error', msg);
+      const inputEl = document.getElementById(`tracking-${order.id}`);
+      if (inputEl instanceof HTMLInputElement) {
+        inputEl.focus();
+      }
+      return;
+    }
+    setTrackingErrors((prev) => {
+      const next = { ...prev };
+      delete next[order.id];
+      return next;
+    });
+
+    const nowMs = Date.now();
+    const patch: Record<string, unknown> = {
+      trackingUrl: normalized,
+      lastUpdatedAt: nowMs,
+      deliveryHistory: appendDeliveryHistory(order, {
+        status: order.status,
+        message: 'Tracking link updated. Now you can track your order.',
+        timestamp: nowMs,
+        trackingUrl: normalized,
+      }),
+    };
+
+    setUpdatingOrderId(order.id);
+    try {
+      await updateDoc(doc(db, 'orders', order.id), patch);
+      syncOrderToLocalStorage(order.id, patch as Partial<Order>);
+      setTrackingDrafts((prev) => {
+        const next = { ...prev };
+        delete next[order.id];
+        return next;
+      });
+      showFeedback(
+        'success',
+        `Courier tracking link saved for #${formatOrderDisplayId(order.id)}.`
+      );
+    } catch (err) {
+      console.error(
+        'Firestore Error: ',
+        JSON.stringify(
+          buildFirestoreErrorInfo(
+            err,
+            OperationType.UPDATE,
+            `orders/${order.id}`
+          )
+        )
+      );
+      showFeedback('error', 'Failed to save courier tracking link.');
     } finally {
       setUpdatingOrderId(null);
     }
@@ -865,6 +1309,8 @@ export function AdminPanel({
         for (const p of starterProducts) {
           await addDoc(collection(db, 'products'), {
             ...p,
+            inStock: true,
+            stockQuantity: 15,
             createdAt: serverTimestamp(),
           });
         }
@@ -1950,6 +2396,72 @@ export function AdminPanel({
               />
             </div>
 
+            {/* Stock Status & Quantity */}
+            <div className="bg-[#F8F8FA] border border-gray-200 rounded-lg p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-gray-700">
+                  Stock Availability
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProdInStock(true);
+                      if (!prodStockQuantity || Number(prodStockQuantity) < 1) {
+                        setProdStockQuantity('');
+                      }
+                    }}
+                    className={`px-3 py-1 text-xs font-bold rounded-md border transition-colors cursor-pointer ${
+                      prodInStock
+                        ? 'bg-emerald-50 border-emerald-400 text-[#038D63]'
+                        : 'bg-white border-gray-300 text-gray-700 hover:bg-gray-50'
+                    }`}
+                  >
+                    In Stock
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProdInStock(false);
+                      setProdStockQuantity('0');
+                    }}
+                    className={`px-3 py-1 text-xs font-bold rounded-md border transition-colors cursor-pointer ${
+                      !prodInStock
+                        ? 'bg-red-50 border-red-400 text-red-700'
+                        : 'bg-white border-gray-300 text-gray-700 hover:bg-gray-50'
+                    }`}
+                  >
+                    Out of Stock
+                  </button>
+                </div>
+              </div>
+
+              {prodInStock ? (
+                <div>
+                  <label
+                    htmlFor="prod-stock-qty"
+                    className="block text-xs font-semibold text-gray-700 mb-1"
+                  >
+                    How much quantity do you have?
+                  </label>
+                  <input
+                    id="prod-stock-qty"
+                    type="number"
+                    min={1}
+                    required
+                    value={prodStockQuantity}
+                    onChange={(e) => setProdStockQuantity(e.target.value)}
+                    placeholder="Enter available quantity (e.g., 10)"
+                    className="w-full px-3.5 py-2 text-sm bg-white border border-gray-300 rounded-md tabular-nums focus:outline-none focus:border-[#9f2089]"
+                  />
+                </div>
+              ) : (
+                <p className="text-xs font-semibold text-red-700">
+                  This product will show as Out of Stock on the storefront.
+                </p>
+              )}
+            </div>
+
             <button
               type="submit"
               disabled={savingProduct}
@@ -1978,60 +2490,163 @@ export function AdminPanel({
               </p>
             ) : (
               <div className="divide-y divide-gray-200">
-                {products.map((p) => (
-                  <div
-                    key={p.id}
-                    className="py-3 flex items-center justify-between gap-4"
-                  >
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      <div className="w-12 h-16 rounded-md overflow-hidden bg-gray-100 shrink-0">
-                        <ResilientImage
-                          src={p.imageUrl}
-                          alt={p.title}
-                          className="w-full h-full object-cover object-top"
-                        />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-xs font-medium text-gray-500">
-                          {p.category} · {Number(p.rating).toFixed(1)} ★
-                          {p.fabric ? ` · ${p.fabric}` : ''}
-                        </p>
-                        <p className="text-sm font-semibold text-gray-900 truncate">
-                          {p.title}
-                        </p>
-                        <p className="text-xs tabular-nums text-gray-900 mt-0.5">
-                          <span className="font-bold">
-                            {formatINR(p.offerPrice)}
-                          </span>{' '}
-                          <span className="line-through text-gray-400">
-                            {formatINR(p.originalPrice)}
-                          </span>
-                        </p>
-                      </div>
-                    </div>
+                {products.map((p) => {
+                  const outOfStock = isProductOutOfStock(p);
+                  const isPromptOpen = stockPromptProductId === p.id;
+                  const isUpdatingStock = updatingStockProductId === p.id;
 
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handleStartEditProduct(p)}
-                        aria-label={`Edit product ${p.title}`}
-                        className="p-2 text-gray-500 hover:text-[#9f2089] rounded-md cursor-pointer"
-                      >
-                        <Pencil className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleDeleteDoc('products', p.id, p.title)
-                        }
-                        aria-label={`Delete product ${p.title}`}
-                        className="p-2 text-gray-400 hover:text-red-600 rounded-md cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                  return (
+                    <div key={p.id} className="py-3.5 space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="flex items-center gap-3.5 min-w-0">
+                          <div className="w-12 h-16 rounded-md overflow-hidden bg-gray-100 shrink-0">
+                            <ResilientImage
+                              src={p.imageUrl}
+                              alt={p.title}
+                              className="w-full h-full object-cover object-top"
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-medium text-gray-500">
+                              {p.category} · {Number(p.rating).toFixed(1)} ★
+                              {p.fabric ? ` · ${p.fabric}` : ''}
+                            </p>
+                            <p className="text-sm font-semibold text-gray-900 truncate">
+                              {p.title}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2 mt-1">
+                              <p className="text-xs tabular-nums text-gray-900">
+                                <span className="font-bold">
+                                  {formatINR(p.offerPrice)}
+                                </span>{' '}
+                                <span className="line-through text-gray-400">
+                                  {formatINR(p.originalPrice)}
+                                </span>
+                              </p>
+                              {outOfStock ? (
+                                <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-bold rounded bg-red-50 border border-red-200 text-red-700">
+                                  Out of Stock
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-bold rounded bg-emerald-50 border border-emerald-200 text-[#038D63] tabular-nums">
+                                  {typeof p.stockQuantity === 'number'
+                                    ? `In Stock · ${p.stockQuantity} qty`
+                                    : 'In Stock'}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={isUpdatingStock}
+                            onClick={() => handleOpenInStockPrompt(p)}
+                            className={`px-2.5 py-1.5 text-xs font-bold rounded-md border transition-colors cursor-pointer disabled:opacity-50 ${
+                              !outOfStock
+                                ? 'bg-emerald-50 border-emerald-400 text-[#038D63]'
+                                : 'bg-white border-gray-300 text-gray-700 hover:border-[#038D63] hover:text-[#038D63]'
+                            }`}
+                          >
+                            In Stock
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isUpdatingStock || outOfStock}
+                            onClick={() => handleMarkProductOutOfStock(p)}
+                            className={`px-2.5 py-1.5 text-xs font-bold rounded-md border transition-colors disabled:opacity-60 ${
+                              outOfStock
+                                ? 'bg-red-50 border-red-400 text-red-700 cursor-default'
+                                : 'bg-white border-gray-300 text-gray-700 hover:border-red-500 hover:text-red-600 cursor-pointer'
+                            }`}
+                          >
+                            Out of Stock
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditProduct(p)}
+                            aria-label={`Edit product ${p.title}`}
+                            className="p-2 text-gray-500 hover:text-[#9f2089] rounded-md cursor-pointer"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleDeleteDoc('products', p.id, p.title)
+                            }
+                            aria-label={`Delete product ${p.title}`}
+                            className="p-2 text-gray-400 hover:text-red-600 rounded-md cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {isPromptOpen && (
+                        <div className="bg-[#F8F8FA] border border-[#f2c6ea] rounded-lg p-3.5 space-y-2.5">
+                          <label
+                            htmlFor={`restock-qty-${p.id}`}
+                            className="block text-xs font-bold text-gray-800"
+                          >
+                            How much quantity do you have for &ldquo;{p.title}
+                            &rdquo;?
+                          </label>
+                          <div className="flex flex-col sm:flex-row gap-2">
+                            <input
+                              id={`restock-qty-${p.id}`}
+                              type="number"
+                              min={1}
+                              autoFocus
+                              value={stockPromptQty}
+                              onChange={(e) => {
+                                setStockPromptQty(e.target.value);
+                                if (stockPromptError) {
+                                  setStockPromptError(null);
+                                }
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  handleConfirmInStockQuantity(p);
+                                }
+                              }}
+                              placeholder="Enter quantity (e.g., 15)"
+                              className="flex-1 min-w-0 px-3 py-2 text-xs sm:text-sm bg-white border border-gray-300 rounded-md tabular-nums focus:outline-none focus:border-[#9f2089]"
+                            />
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={isUpdatingStock}
+                                onClick={() => handleConfirmInStockQuantity(p)}
+                                className="px-4 py-2 min-h-[36px] text-xs font-bold text-white bg-[#038D63] hover:bg-[#027350] disabled:opacity-60 rounded-md whitespace-nowrap cursor-pointer"
+                              >
+                                {isUpdatingStock ? 'Saving...' : 'Move to In Stock'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setStockPromptProductId(null);
+                                  setStockPromptQty('');
+                                  setStockPromptError(null);
+                                }}
+                                className="px-3 py-2 min-h-[36px] text-xs font-semibold text-gray-700 bg-white border border-gray-300 hover:bg-gray-50 rounded-md cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                          {stockPromptError && (
+                            <p className="text-xs font-semibold text-red-600">
+                              {stockPromptError}
+                            </p>
+                          )}
+                        </div>
+                      )}
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -2112,6 +2727,27 @@ export function AdminPanel({
               </select>
             </div>
 
+            <div>
+              <label
+                htmlFor="coupon-payment-mode"
+                className="block text-xs font-semibold text-gray-700 mb-1"
+              >
+                Valid Payment Method
+              </label>
+              <select
+                id="coupon-payment-mode"
+                value={couponPaymentMode}
+                onChange={(e) =>
+                  setCouponPaymentMode(e.target.value as CouponPaymentScope)
+                }
+                className="w-full px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-300 rounded-md focus:outline-none focus:bg-white focus:border-[#9f2089]"
+              >
+                <option value="both">Both (Online UPI &amp; Cash on Delivery)</option>
+                <option value="online_only">Online Payment Only (UPI)</option>
+                <option value="cod_only">Cash on Delivery Only (COD)</option>
+              </select>
+            </div>
+
             <button
               type="submit"
               disabled={savingCoupon}
@@ -2130,32 +2766,40 @@ export function AdminPanel({
               </p>
             ) : (
               <div className="divide-y divide-gray-200">
-                {coupons.map((cp) => (
-                  <div
-                    key={cp.id}
-                    className="py-3 flex items-center justify-between gap-4"
-                  >
-                    <div>
-                      <p className="text-sm font-bold text-gray-900 font-mono">
-                        {cp.code}
-                      </p>
-                      <p className="text-xs text-gray-500 tabular-nums">
-                        {cp.discountPercent}% off · Category:{' '}
-                        {cp.applicableCategory}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleDeleteDoc('coupons', cp.id, cp.code)
-                      }
-                      aria-label={`Delete coupon ${cp.code}`}
-                      className="p-2 text-gray-400 hover:text-red-600 rounded-md cursor-pointer"
+                {coupons.map((cp) => {
+                  const payLabel =
+                    cp.applicablePaymentMode === 'online_only'
+                      ? 'Online Payment Only (UPI)'
+                      : cp.applicablePaymentMode === 'cod_only'
+                        ? 'Cash on Delivery Only'
+                        : 'Both (Online & COD)';
+                  return (
+                    <div
+                      key={cp.id}
+                      className="py-3 flex items-center justify-between gap-4"
                     >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                ))}
+                      <div>
+                        <p className="text-sm font-bold text-gray-900 font-mono">
+                          {cp.code}
+                        </p>
+                        <p className="text-xs text-gray-500 tabular-nums">
+                          {cp.discountPercent}% off · Category:{' '}
+                          {cp.applicableCategory} · {payLabel}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleDeleteDoc('coupons', cp.id, cp.code)
+                        }
+                        aria-label={`Delete coupon ${cp.code}`}
+                        className="p-2 text-gray-400 hover:text-red-600 rounded-md cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -2163,187 +2807,471 @@ export function AdminPanel({
       )}
 
       {/* SECTION 5: ORDERS MANAGEMENT */}
-      {adminSection === 'orders' && (
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-xl font-bold text-gray-900">
-              Incoming Customer Orders
-            </h2>
-            <span className="text-xs font-semibold text-gray-500 tabular-nums">
-              {orders.length} {orders.length === 1 ? 'order' : 'orders'}
-            </span>
-          </div>
+      {adminSection === 'orders' && (() => {
+        const orderSectionTabs: {
+          id: 'All' | OrderStatus;
+          label: string;
+          count: number;
+        }[] = [
+          { id: 'All', label: 'All Orders', count: orders.length },
+          {
+            id: 'Pending',
+            label: 'Pending',
+            count: orders.filter((o) => o.status === 'Pending').length,
+          },
+          {
+            id: 'Accepted',
+            label: 'Accepted',
+            count: orders.filter((o) => o.status === 'Accepted').length,
+          },
+          {
+            id: 'Shipped',
+            label: 'Shipped',
+            count: orders.filter((o) => o.status === 'Shipped').length,
+          },
+          {
+            id: 'Delivered',
+            label: 'Delivered',
+            count: orders.filter((o) => o.status === 'Delivered').length,
+          },
+          {
+            id: 'Rejected',
+            label: 'Rejected',
+            count: orders.filter((o) => o.status === 'Rejected').length,
+          },
+        ];
 
-          {ordersError && (
-            <div className="bg-red-50 border border-red-200 text-red-800 rounded-xl p-4 text-sm">
-              {ordersError}
-            </div>
-          )}
+        const filteredOrders =
+          orderSectionFilter === 'All'
+            ? orders
+            : orders.filter((o) => o.status === orderSectionFilter);
 
-          {ordersLoading ? (
-            <div className="bg-white border border-gray-200 rounded-xl p-8 text-center text-sm text-gray-500">
-              Loading customer orders...
+        return (
+          <div className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <h2 className="text-xl font-bold text-gray-900">
+                Incoming Customer Orders
+              </h2>
+              <span className="text-xs font-semibold text-gray-500 tabular-nums">
+                {filteredOrders.length} shown · {orders.length} total
+              </span>
             </div>
-          ) : orders.length === 0 ? (
-            <div className="bg-white border border-gray-200 rounded-xl p-10 text-center space-y-2">
-              <Package
-                className="w-9 h-9 text-gray-300 mx-auto"
-                aria-hidden="true"
-              />
-              <p className="text-lg font-bold text-gray-900">
-                No orders received yet
-              </p>
-              <p className="text-sm text-gray-500">
-                New orders placed from the Checkout page will appear here
-                automatically.
-              </p>
+
+            {/* Order Status Section Pills */}
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 border-b border-gray-200">
+              {orderSectionTabs.map((sec) => {
+                const active = orderSectionFilter === sec.id;
+                return (
+                  <button
+                    key={sec.id}
+                    type="button"
+                    onClick={() => setOrderSectionFilter(sec.id)}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs sm:text-sm font-semibold rounded-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#fdf2fa] text-[#9f2089] border border-[#9f2089]'
+                        : 'bg-white text-gray-800 border border-gray-200 hover:bg-gray-50'
+                    }`}
+                  >
+                    <span>{sec.label}</span>
+                    <span
+                      className={`tabular-nums text-xs ${
+                        active ? 'text-[#9f2089]' : 'text-gray-500'
+                      }`}
+                    >
+                      ({sec.count})
+                    </span>
+                  </button>
+                );
+              })}
             </div>
-          ) : (
-            <div className="space-y-4">
-              {orders.map((order) => (
-                <article
-                  key={order.id}
-                  className="bg-white border border-gray-200 rounded-xl p-5 sm:p-6 space-y-4"
-                >
-                  {/* Top Order Meta */}
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-gray-200">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500">
-                        <span className="font-mono font-bold text-gray-900">
-                          #{formatOrderDisplayId(order.id)}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>{formatDate(order.createdAt)}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-semibold text-gray-900">
-                          {order.paymentMode}
-                        </span>
+
+            {ordersError && (
+              <div className="bg-red-50 border border-red-200 text-red-800 rounded-xl p-4 text-sm">
+                {ordersError}
+              </div>
+            )}
+
+            {ordersLoading ? (
+              <div className="bg-white border border-gray-200 rounded-xl p-8 text-center text-sm text-gray-500">
+                Loading customer orders...
+              </div>
+            ) : filteredOrders.length === 0 ? (
+              <div className="bg-white border border-gray-200 rounded-xl p-10 text-center space-y-2">
+                <Package
+                  className="w-9 h-9 text-gray-300 mx-auto"
+                  aria-hidden="true"
+                />
+                <p className="text-lg font-bold text-gray-900">
+                  {orders.length === 0
+                    ? 'No orders received yet'
+                    : `No ${orderSectionFilter.toLowerCase()} orders`}
+                </p>
+                <p className="text-sm text-gray-500">
+                  {orders.length === 0
+                    ? 'New orders placed from the Checkout page will appear here automatically.'
+                    : 'Switch order sections above to view other customer orders.'}
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {filteredOrders.map((order) => {
+                  const trackingVal =
+                    trackingDrafts[order.id] ?? order.trackingUrl ?? '';
+                  const trackingError = trackingErrors[order.id];
+                  const labelRef = getOrderLabelNumber(
+                    order.id,
+                    order.labelNumber
+                  );
+                  const invoiceRef = getOrderInvoiceNumber(
+                    order.id,
+                    order.invoiceNumber
+                  );
+
+                  return (
+                    <article
+                      key={order.id}
+                      className="bg-white border border-gray-200 rounded-xl p-5 sm:p-6 space-y-4"
+                    >
+                      {/* Top Order Meta + Primary Actions */}
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-gray-200">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500">
+                            <span className="font-mono font-bold text-gray-900">
+                              #{formatOrderDisplayId(order.id)}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>{formatDate(order.createdAt)}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-semibold text-gray-900">
+                              {order.paymentMode}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono text-[11px] font-semibold text-[#9f2089] bg-[#fdf2fa] border border-[#f2c6ea] px-2 py-0.5 rounded">
+                              Auto Label: {labelRef}
+                            </span>
+                          </div>
+                          <h3 className="text-base font-bold text-gray-900 mt-1">
+                            {order.customerName}
+                          </h3>
+                        </div>
+
+                        {/* Status Badge & Quick Action Buttons */}
+                        <div className="flex flex-wrap items-center gap-2">
+                          {order.status === 'Pending' && (
+                            <>
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-full bg-[#fdf2fa] border border-[#f2c6ea] text-[#9f2089]">
+                                <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Pending</span>
+                              </span>
+                              <button
+                                type="button"
+                                disabled={updatingOrderId === order.id}
+                                onClick={() =>
+                                  handleUpdateOrderStatus(order.id, 'Accepted')
+                                }
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-bold text-white bg-[#038D63] hover:bg-[#027350] disabled:opacity-60 rounded-md transition-colors cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                                <span>Accept Order</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={updatingOrderId === order.id}
+                                onClick={() =>
+                                  handleUpdateOrderStatus(order.id, 'Rejected')
+                                }
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-bold text-white bg-red-600 hover:bg-red-700 disabled:opacity-60 rounded-md transition-colors cursor-pointer"
+                              >
+                                <XCircle className="w-4 h-4" aria-hidden="true" />
+                                <span>Reject Order</span>
+                              </button>
+                            </>
+                          )}
+
+                          {order.status === 'Accepted' && (
+                            <>
+                              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md bg-emerald-50 border border-emerald-300 text-[#038D63]">
+                                <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Accepted</span>
+                              </span>
+                              <button
+                                type="button"
+                                disabled={updatingOrderId === order.id}
+                                onClick={() =>
+                                  handleMoveToShippedWithTracking(order)
+                                }
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-bold text-white bg-gray-900 hover:bg-gray-800 disabled:opacity-60 rounded-md transition-colors cursor-pointer"
+                              >
+                                <Truck className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Move to Shipped</span>
+                              </button>
+                            </>
+                          )}
+
+                          {order.status === 'Rejected' && (
+                            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md bg-red-50 border border-red-300 text-red-700">
+                              <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Rejected</span>
+                            </span>
+                          )}
+
+                          {order.status === 'Shipped' && (
+                            <>
+                              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md bg-gray-900 text-white">
+                                <Truck className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Shipped</span>
+                              </span>
+                              <button
+                                type="button"
+                                disabled={updatingOrderId === order.id}
+                                onClick={() =>
+                                  handleUpdateOrderStatus(order.id, 'Delivered')
+                                }
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-bold text-white bg-[#038D63] hover:bg-[#027350] disabled:opacity-60 rounded-md transition-colors cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Mark Delivered</span>
+                              </button>
+                            </>
+                          )}
+
+                          {order.status === 'Delivered' && (
+                            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-md bg-emerald-50 border border-emerald-300 text-[#038D63]">
+                              <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Delivered</span>
+                            </span>
+                          )}
+                        </div>
                       </div>
-                      <h3 className="text-base font-bold text-gray-900 mt-1">
-                        {order.customerName}
-                      </h3>
-                    </div>
 
-                    {/* Status Update Controls */}
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {(['Pending', 'Shipped', 'Delivered'] as OrderStatus[]).map(
-                        (st) => {
-                          const isCurrent = order.status === st;
-                          return (
+                      {/* Accept / Reject Visual Status Box */}
+                      {order.status === 'Accepted' && (
+                        <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-[#038D63]">
+                          <div className="flex items-center gap-2">
+                            <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                            <span>
+                              Accepted — Ready to print A4 label &amp; tax
+                              invoice. Enter courier tracking link below to
+                              ship.
+                            </span>
+                          </div>
+                          <span className="font-mono text-[11px] bg-white border border-emerald-200 px-2.5 py-0.5 rounded-md text-[#038D63]">
+                            Invoice: {invoiceRef}
+                          </span>
+                        </div>
+                      )}
+
+                      {order.status === 'Rejected' && (
+                        <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-2.5 flex items-center gap-2 text-xs font-semibold text-red-700">
+                          <XCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                          <span>
+                            Rejected — Order marked as Rejected in customer
+                            order details.
+                          </span>
+                        </div>
+                      )}
+
+                      {/* Shipping Label & Tax Invoice Download Bar (Accepted section only) */}
+                      {order.status === 'Accepted' && (
+                        <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-gray-200 rounded-lg px-4 py-3">
+                          <div className="text-xs text-gray-600">
+                            <p className="font-bold text-gray-900">
+                              Dispatch Documents
+                            </p>
+                            <p className="tabular-nums text-[11px] text-gray-500 mt-0.5">
+                              Label: {labelRef} · Invoice: {invoiceRef}
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
                             <button
-                              key={st}
+                              type="button"
+                              onClick={() => downloadShippingLabelPdf(order)}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-bold text-[#9f2089] bg-[#fdf2fa] border border-[#f2c6ea] hover:bg-[#fae6f5] rounded-md transition-colors cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Download Label</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => downloadTaxInvoicePdf(order)}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-bold text-gray-900 bg-gray-100 border border-gray-300 hover:bg-gray-200 rounded-md transition-colors cursor-pointer"
+                            >
+                              <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Download Invoice</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Courier Tracking Link Box (for Accepted, Shipped, Delivered) */}
+                      {(order.status === 'Accepted' ||
+                        order.status === 'Shipped' ||
+                        order.status === 'Delivered') && (
+                        <div className="bg-[#F8F8FA] border border-gray-200 rounded-lg p-3.5 space-y-2">
+                          <label
+                            htmlFor={`tracking-${order.id}`}
+                            className="flex items-center justify-between gap-2 text-xs font-bold text-gray-800"
+                          >
+                            <span className="inline-flex items-center gap-1.5">
+                              <Link2 className="w-3.5 h-3.5 text-[#9f2089]" aria-hidden="true" />
+                              <span>
+                                Courier Tracking Link{' '}
+                                {order.status === 'Accepted' && (
+                                  <span className="text-[#9f2089]">
+                                    (Required to Ship)
+                                  </span>
+                                )}
+                              </span>
+                            </span>
+                            {isSafeHttpUrl(order.trackingUrl) && (
+                              <a
+                                href={order.trackingUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-[#9f2089] hover:underline font-semibold"
+                              >
+                                <span>Open Saved Link</span>
+                                <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                              </a>
+                            )}
+                          </label>
+                          <div className="flex flex-col sm:flex-row gap-2">
+                            <input
+                              id={`tracking-${order.id}`}
+                              type="url"
+                              required={order.status === 'Accepted'}
+                              value={trackingVal}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setTrackingDrafts((prev) => ({
+                                  ...prev,
+                                  [order.id]: val,
+                                }));
+                                if (trackingErrors[order.id]) {
+                                  setTrackingErrors((prev) => {
+                                    const next = { ...prev };
+                                    delete next[order.id];
+                                    return next;
+                                  });
+                                }
+                              }}
+                              placeholder="https://track.delhivery.com/..."
+                              className={`flex-1 min-w-0 px-3 py-2 text-xs sm:text-sm bg-white border rounded-md focus:outline-none ${
+                                trackingError
+                                  ? 'border-red-500 focus:border-red-600'
+                                  : 'border-gray-300 focus:border-[#9f2089]'
+                              }`}
+                            />
+                            <button
                               type="button"
                               disabled={updatingOrderId === order.id}
                               onClick={() =>
-                                handleUpdateOrderStatus(order.id, st)
+                                order.status === 'Accepted'
+                                  ? handleMoveToShippedWithTracking(order)
+                                  : handleSaveTrackingUrlOnly(order)
                               }
-                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-md border transition-colors cursor-pointer ${
-                                isCurrent
-                                  ? st === 'Delivered'
-                                    ? 'bg-[#038D63] text-white border-[#038D63]'
-                                    : st === 'Shipped'
-                                      ? 'bg-gray-900 text-white border-gray-900'
-                                      : 'bg-[#9f2089] text-white border-[#9f2089]'
-                                  : 'bg-gray-50 text-gray-800 border-gray-300 hover:bg-gray-100'
-                              }`}
+                              className="px-4 py-2 min-h-[38px] text-xs font-bold text-white bg-[#9f2089] hover:bg-[#821970] disabled:opacity-60 rounded-md whitespace-nowrap cursor-pointer"
                             >
-                              {st === 'Pending' && (
-                                <Clock className="w-3.5 h-3.5" aria-hidden="true" />
-                              )}
-                              {st === 'Shipped' && (
-                                <Truck className="w-3.5 h-3.5" aria-hidden="true" />
-                              )}
-                              {st === 'Delivered' && (
-                                <CheckCircle2
-                                  className="w-3.5 h-3.5"
-                                  aria-hidden="true"
-                                />
-                              )}
-                              <span>{st}</span>
+                              {order.status === 'Accepted'
+                                ? 'Ship & Save Link'
+                                : 'Save Tracking Link'}
                             </button>
-                          );
-                        }
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Customer Address + Ordered Items */}
-                  <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
-                    <div className="md:col-span-5 text-sm space-y-1.5">
-                      <p className="text-xs font-bold uppercase tracking-wider text-gray-500">
-                        Delivery Details
-                      </p>
-                      <p className="text-gray-900 font-semibold tabular-nums">
-                        WhatsApp: {order.whatsappNumber}
-                      </p>
-                      <p className="text-gray-600 text-xs leading-relaxed">
-                        {order.houseStreet
-                          ? `${order.houseStreet}, ${order.city || ''}, ${order.state || ''}`
-                          : order.address}
-                      </p>
-                      <p className="text-xs font-semibold text-gray-900 tabular-nums">
-                        PIN Code: {order.pinCode}
-                      </p>
-                    </div>
-
-                    <div className="md:col-span-7 space-y-2.5">
-                      <p className="text-xs font-bold uppercase tracking-wider text-gray-500">
-                        Ordered Dresses
-                      </p>
-                      <div className="space-y-2">
-                        {order.items.map((item, idx) => (
-                          <div
-                            key={`${item.productId}-${item.size}-${idx}`}
-                            className="flex items-center justify-between gap-3 text-sm bg-gray-50 border border-gray-200 rounded-lg p-2.5"
-                          >
-                            <div className="flex items-center gap-3 min-w-0">
-                              <div className="w-10 h-13 rounded overflow-hidden bg-gray-100 shrink-0">
-                                <ResilientImage
-                                  src={item.imageUrl}
-                                  alt={item.title}
-                                  className="w-full h-full object-cover object-top"
-                                />
-                              </div>
-                              <div className="min-w-0">
-                                <p className="font-semibold text-gray-900 truncate">
-                                  {item.title}
-                                </p>
-                                <p className="text-xs text-gray-500 tabular-nums">
-                                  Size {item.size} × {item.quantity} ·{' '}
-                                  {formatINR(item.unitPrice)}
-                                </p>
-                              </div>
-                            </div>
-                            <span className="font-bold text-gray-900 tabular-nums shrink-0">
-                              {formatINR(item.unitPrice * item.quantity)}
-                            </span>
                           </div>
-                        ))}
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-200 text-sm tabular-nums">
-                        <div className="text-xs text-gray-500">
-                          Subtotal {formatINR(order.subtotal)}
-                          {order.couponCode && order.discountAmount > 0 && (
-                            <>
-                              {' '}
-                              · Coupon {order.couponCode} (-
-                              {formatINR(order.discountAmount)})
-                            </>
+                          {trackingError && (
+                            <p className="text-xs font-semibold text-red-600">
+                              {trackingError}
+                            </p>
                           )}
                         </div>
-                        <div className="font-bold text-[#9f2089]">
-                          Total: {formatINR(order.totalAmount)}
+                      )}
+
+                      {/* Customer Address + Ordered Items */}
+                      <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
+                        <div className="md:col-span-5 text-sm space-y-1.5">
+                          <p className="text-xs font-bold uppercase tracking-wider text-gray-500">
+                            Delivery Details
+                          </p>
+                          <p className="text-gray-900 font-semibold tabular-nums">
+                            Phone: {order.phoneNumber || order.whatsappNumber}
+                          </p>
+                          {order.whatsappNumber &&
+                            (!order.phoneNumber ||
+                              order.whatsappNumber !== order.phoneNumber ||
+                              order.paymentMode === 'Pay Online via UPI') && (
+                              <p className="text-gray-700 text-xs font-semibold tabular-nums">
+                                WhatsApp: {order.whatsappNumber}
+                              </p>
+                            )}
+                          <p className="text-gray-600 text-xs leading-relaxed">
+                            {order.houseStreet
+                              ? `${order.houseStreet}, ${order.city || ''}, ${order.state || ''}`
+                              : order.address}
+                          </p>
+                          <p className="text-xs font-semibold text-gray-900 tabular-nums">
+                            PIN Code: {order.pinCode}
+                          </p>
+                        </div>
+
+                        <div className="md:col-span-7 space-y-2.5">
+                          <p className="text-xs font-bold uppercase tracking-wider text-gray-500">
+                            Ordered Dresses
+                          </p>
+                          <div className="space-y-2">
+                            {order.items.map((item, idx) => (
+                              <div
+                                key={`${item.productId}-${item.size}-${idx}`}
+                                className="flex items-center justify-between gap-3 text-sm bg-gray-50 border border-gray-200 rounded-lg p-2.5"
+                              >
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <div className="w-10 h-13 rounded overflow-hidden bg-gray-100 shrink-0">
+                                    <ResilientImage
+                                      src={item.imageUrl}
+                                      alt={item.title}
+                                      className="w-full h-full object-cover object-top"
+                                    />
+                                  </div>
+                                  <div className="min-w-0">
+                                    <p className="font-semibold text-gray-900 truncate">
+                                      {item.title}
+                                    </p>
+                                    <p className="text-xs text-gray-500 tabular-nums">
+                                      Size {item.size} × {item.quantity} ·{' '}
+                                      {formatINR(item.unitPrice)}
+                                    </p>
+                                  </div>
+                                </div>
+                                <span className="font-bold text-gray-900 tabular-nums shrink-0">
+                                  {formatINR(item.unitPrice * item.quantity)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-200 text-sm tabular-nums">
+                            <div className="text-xs text-gray-500">
+                              Subtotal {formatINR(order.subtotal)}
+                              {order.couponCode && order.discountAmount > 0 && (
+                                <>
+                                  {' '}
+                                  · Coupon {order.couponCode} (-
+                                  {formatINR(order.discountAmount)})
+                                </>
+                              )}
+                            </div>
+                            <div className="font-bold text-[#9f2089]">
+                              Total: {formatINR(order.totalAmount)}
+                            </div>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  </div>
-                </article>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 }

@@ -37,14 +37,19 @@ export interface Product {
   description?: string;
   fabric?: string;
   reviewCount?: number;
+  inStock?: boolean;
+  stockQuantity?: number;
   createdAt?: unknown;
 }
+
+export type CouponPaymentScope = 'both' | 'online_only' | 'cod_only';
 
 export interface Coupon {
   id: string;
   code: string;
   discountPercent: number;
   applicableCategory: string;
+  applicablePaymentMode?: CouponPaymentScope;
   createdAt?: unknown;
 }
 
@@ -57,7 +62,12 @@ export interface CartItem {
 
 export type PaymentMode = 'Cash on Delivery' | 'Pay Online via UPI' | 'UPI';
 
-export type OrderStatus = 'Pending' | 'Shipped' | 'Delivered';
+export type OrderStatus =
+  | 'Pending'
+  | 'Accepted'
+  | 'Rejected'
+  | 'Shipped'
+  | 'Delivered';
 
 export interface OrderItem {
   productId: string;
@@ -69,11 +79,19 @@ export interface OrderItem {
   imageUrl: string;
 }
 
+export interface DeliveryHistoryEntry {
+  status: OrderStatus;
+  message: string;
+  timestamp: number;
+  trackingUrl?: string;
+}
+
 export interface Order {
   id: string;
   userId?: string | null;
   userEmail?: string | null;
   customerName: string;
+  phoneNumber?: string;
   whatsappNumber: string;
   address: string;
   houseStreet?: string;
@@ -87,5 +105,12 @@ export interface Order {
   couponCode: string | null;
   totalAmount: number;
   status: OrderStatus;
+  trackingUrl?: string;
+  labelNumber?: string;
+  invoiceNumber?: string;
+  lastUpdatedAt?: number;
+  deliveryHistory?: DeliveryHistoryEntry[];
+  acceptedAt?: unknown;
+  shippedAt?: unknown;
   createdAt?: unknown;
 }

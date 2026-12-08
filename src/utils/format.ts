@@ -1,5 +1,5 @@
 import { User } from 'firebase/auth';
-import { Banner, Product } from '../types';
+import { Banner, DeliveryHistoryEntry, Product } from '../types';
 
 export function formatINR(amount: number): string {
   const safeAmount = Number.isFinite(amount) ? Math.max(0, Math.round(amount)) : 0;
@@ -28,6 +28,79 @@ export function isSafeImageUrl(url: string | undefined | null): boolean {
     trimmed.startsWith('/src/assets/') ||
     trimmed.startsWith('data:image/')
   );
+}
+
+function parseStrictWebUrl(raw: string | undefined | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed)) return null;
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host === 'localhost' ||
+      host.startsWith('.') ||
+      host.endsWith('.') ||
+      host.includes('..')
+    ) {
+      return null;
+    }
+    const parts = host.split('.');
+    if (parts.length < 2) return null;
+    const tld = parts[parts.length - 1];
+    if (!/^[a-z]{2,}$/i.test(tld)) return null;
+    if (
+      !parts.every(
+        (part) =>
+          /^[a-z0-9-]+$/i.test(part) &&
+          !part.startsWith('-') &&
+          !part.endsWith('-')
+      )
+    ) {
+      return null;
+    }
+    return trimmed;
+  } catch {
+    return null;
+  }
+}
+
+export function isSafeHttpUrl(url: string | undefined | null): boolean {
+  return parseStrictWebUrl(url) !== null;
+}
+
+export function normalizeTrackingUrl(raw: string): string | null {
+  return parseStrictWebUrl(raw);
+}
+
+export function getCustomerDeliveryMessage(
+  entry: DeliveryHistoryEntry
+): string {
+  switch (entry.status) {
+    case 'Pending':
+      return 'Order placed successfully.';
+    case 'Accepted':
+      return entry.trackingUrl
+        ? 'Tracking link updated. Now you can track your order.'
+        : 'Order accepted and confirmed.';
+    case 'Rejected':
+      return 'Order cancelled by the store.';
+    case 'Shipped':
+      return entry.trackingUrl
+        ? 'Order shipped. Now you can track your order.'
+        : 'Order shipped via courier.';
+    case 'Delivered':
+      return entry.trackingUrl && /tracking/i.test(entry.message || '')
+        ? 'Tracking link updated. Now you can track your order.'
+        : 'Order delivered successfully.';
+    default:
+      return 'Order status updated.';
+  }
 }
 
 export function getProductImages(product: Product): string[] {
@@ -115,6 +188,85 @@ export function formatOrderDisplayId(orderId: string): string {
   return `KAJU${upper.slice(0, 8)}`;
 }
 
+export function getOrderLabelNumber(
+  orderId: string,
+  existing?: string | null
+): string {
+  if (existing?.trim()) return existing.trim().toUpperCase();
+  return `LBL-${formatOrderDisplayId(orderId)}`;
+}
+
+export function getOrderInvoiceNumber(
+  orderId: string,
+  existing?: string | null
+): string {
+  if (existing?.trim()) return existing.trim().toUpperCase();
+  return `INV-${formatOrderDisplayId(orderId)}`;
+}
+
+export function numberToIndianWords(amount: number): string {
+  const n = Math.max(0, Math.round(amount));
+  if (n === 0) return 'Zero Rupees Only';
+
+  const ones = [
+    '',
+    'One',
+    'Two',
+    'Three',
+    'Four',
+    'Five',
+    'Six',
+    'Seven',
+    'Eight',
+    'Nine',
+    'Ten',
+    'Eleven',
+    'Twelve',
+    'Thirteen',
+    'Fourteen',
+    'Fifteen',
+    'Sixteen',
+    'Seventeen',
+    'Eighteen',
+    'Nineteen',
+  ];
+  const tens = [
+    '',
+    '',
+    'Twenty',
+    'Thirty',
+    'Forty',
+    'Fifty',
+    'Sixty',
+    'Seventy',
+    'Eighty',
+    'Ninety',
+  ];
+
+  const twoDigits = (num: number): string => {
+    if (num === 0) return '';
+    if (num < 20) return ones[num];
+    const t = Math.floor(num / 10);
+    const o = num % 10;
+    return o ? `${tens[t]} ${ones[o]}` : tens[t];
+  };
+
+  const parts: string[] = [];
+  const crore = Math.floor(n / 10000000);
+  const lakh = Math.floor((n % 10000000) / 100000);
+  const thousand = Math.floor((n % 100000) / 1000);
+  const hundred = Math.floor((n % 1000) / 100);
+  const rest = n % 100;
+
+  if (crore > 0) parts.push(`${twoDigits(crore)} Crore`);
+  if (lakh > 0) parts.push(`${twoDigits(lakh)} Lakh`);
+  if (thousand > 0) parts.push(`${twoDigits(thousand)} Thousand`);
+  if (hundred > 0) parts.push(`${ones[hundred]} Hundred`);
+  if (rest > 0) parts.push(twoDigits(rest));
+
+  return `${parts.join(' ')} Rupees Only`;
+}
+
 export function getUserDisplayName(user: User | null | undefined): string {
   if (!user) return 'User';
   if (user.displayName?.trim()) return user.displayName.trim();
@@ -154,4 +306,15 @@ export function getUserInitials(name: string): string {
   if (parts.length === 0) return 'U';
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+export function isProductOutOfStock(product: Product): boolean {
+  if (product.inStock === false) return true;
+  if (
+    typeof product.stockQuantity === 'number' &&
+    product.stockQuantity <= 0
+  ) {
+    return true;
+  }
+  return false;
 }

@@ -8,15 +8,30 @@ import {
   where,
 } from 'firebase/firestore';
 import {
+  Bell,
   CheckCircle2,
   Clock,
+  Download,
+  ExternalLink,
   Package,
   ShoppingCart,
   Truck,
+  XCircle,
 } from 'lucide-react';
 import { db, isAdminUser } from '../firebase';
-import { Order, OrderStatus, PaymentMode } from '../types';
-import { formatINR, formatOrderDisplayId } from '../utils/format';
+import {
+  DeliveryHistoryEntry,
+  Order,
+  OrderStatus,
+  PaymentMode,
+} from '../types';
+import {
+  formatINR,
+  formatOrderDisplayId,
+  getCustomerDeliveryMessage,
+  isSafeHttpUrl,
+} from '../utils/format';
+import { downloadTaxInvoicePdf } from '../utils/pdfDocuments';
 import { ResilientImage } from './ResilientImage';
 
 const LOCAL_ORDERS_KEY = 'kaju_collection_local_orders_v1';
@@ -74,15 +89,33 @@ export function OrderHistoryList({
   const [permissionNotice, setPermissionNotice] = useState<string | null>(null);
   const [localRefreshTick, setLocalRefreshTick] = useState(0);
 
+  const [notifPermission, setNotifPermission] = useState<string>(() =>
+    typeof window !== 'undefined' && 'Notification' in window
+      ? Notification.permission
+      : 'unsupported'
+  );
+
   useEffect(() => {
     const refresh = () => setLocalRefreshTick((t) => t + 1);
     window.addEventListener('kaju-orders-updated', refresh);
     window.addEventListener('storage', refresh);
+    const interval = window.setInterval(refresh, 30000);
     return () => {
       window.removeEventListener('kaju-orders-updated', refresh);
       window.removeEventListener('storage', refresh);
+      window.clearInterval(interval);
     };
   }, []);
+
+  const handleEnableBrowserNotifications = async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    try {
+      const result = await Notification.requestPermission();
+      setNotifPermission(result);
+    } catch {
+      // Ignore permission prompt errors
+    }
+  };
 
   const localOrders = useMemo<Order[]>(() => {
     try {
@@ -129,6 +162,9 @@ export function OrderHistoryList({
             userId: data.userId ? String(data.userId) : null,
             userEmail: data.userEmail ? String(data.userEmail) : null,
             customerName: String(data.customerName || ''),
+            phoneNumber: data.phoneNumber
+              ? String(data.phoneNumber)
+              : undefined,
             whatsappNumber: String(data.whatsappNumber || ''),
             address: String(data.address || ''),
             houseStreet: data.houseStreet
@@ -143,9 +179,33 @@ export function OrderHistoryList({
             discountAmount: Number(data.discountAmount) || 0,
             couponCode: data.couponCode ? String(data.couponCode) : null,
             totalAmount: Number(data.totalAmount) || 0,
-            status: (['Pending', 'Shipped', 'Delivered'].includes(data.status)
+            status: ([
+              'Pending',
+              'Accepted',
+              'Rejected',
+              'Shipped',
+              'Delivered',
+            ].includes(data.status)
               ? data.status
               : 'Pending') as OrderStatus,
+            trackingUrl: isSafeHttpUrl(data.trackingUrl)
+              ? String(data.trackingUrl).trim()
+              : undefined,
+            labelNumber: data.labelNumber
+              ? String(data.labelNumber)
+              : undefined,
+            invoiceNumber: data.invoiceNumber
+              ? String(data.invoiceNumber)
+              : undefined,
+            lastUpdatedAt:
+              typeof data.lastUpdatedAt === 'number'
+                ? data.lastUpdatedAt
+                : undefined,
+            deliveryHistory: Array.isArray(data.deliveryHistory)
+              ? (data.deliveryHistory as DeliveryHistoryEntry[])
+              : undefined,
+            acceptedAt: data.acceptedAt,
+            shippedAt: data.shippedAt,
             createdAt: data.createdAt,
           };
         });
@@ -249,6 +309,25 @@ export function OrderHistoryList({
         </div>
       )}
 
+      {user && notifPermission === 'default' && (
+        <div className="bg-white border border-gray-200 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs text-gray-700">
+            <Bell className="w-4 h-4 text-[#9f2089] shrink-0" aria-hidden="true" />
+            <span>
+              Enable browser alerts to get instant delivery notifications when
+              your order status updates.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleEnableBrowserNotifications}
+            className="px-3 py-1.5 text-xs font-bold text-[#9f2089] border border-[#9f2089] hover:bg-[#fdf2fa] rounded-md cursor-pointer shrink-0"
+          >
+            Enable Alerts
+          </button>
+        </div>
+      )}
+
       {permissionNotice && (
         <p className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-2.5">
           {permissionNotice}
@@ -331,26 +410,70 @@ export function OrderHistoryList({
                 </div>
 
                 <span
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-full ${
-                    order.status === 'Delivered'
-                      ? 'bg-[#e8f8f2] text-[#038D63]'
-                      : order.status === 'Shipped'
-                        ? 'bg-gray-900 text-white'
-                        : 'bg-[#fdf2fa] text-[#9f2089]'
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-full border ${
+                    order.status === 'Delivered' || order.status === 'Accepted'
+                      ? 'bg-emerald-50 border-emerald-200 text-[#038D63]'
+                      : order.status === 'Rejected'
+                        ? 'bg-red-50 border-red-200 text-red-700'
+                        : order.status === 'Shipped'
+                          ? 'bg-gray-900 border-gray-900 text-white'
+                          : 'bg-[#fdf2fa] border-[#f2c6ea] text-[#9f2089]'
                   }`}
                 >
                   {order.status === 'Pending' && (
                     <Clock className="w-3.5 h-3.5" aria-hidden="true" />
                   )}
+                  {(order.status === 'Accepted' ||
+                    order.status === 'Delivered') && (
+                    <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  {order.status === 'Rejected' && (
+                    <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
                   {order.status === 'Shipped' && (
                     <Truck className="w-3.5 h-3.5" aria-hidden="true" />
-                  )}
-                  {order.status === 'Delivered' && (
-                    <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                   )}
                   <span>{order.status}</span>
                 </span>
               </div>
+
+              {order.status === 'Accepted' && (
+                <div className="bg-emerald-50 border border-emerald-200 text-[#038D63] rounded-lg px-3 py-2 text-xs font-semibold flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    Accepted — Your order has been accepted and is being packed
+                    for dispatch.
+                  </span>
+                </div>
+              )}
+
+              {order.status === 'Rejected' && (
+                <div className="bg-red-50 border border-red-200 text-red-700 rounded-lg px-3 py-2 text-xs font-semibold flex items-center gap-2">
+                  <XCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    Rejected — This order could not be fulfilled and was
+                    cancelled by the store.
+                  </span>
+                </div>
+              )}
+
+              {isSafeHttpUrl(order.trackingUrl) && (
+                <div className="bg-[#fdf2fa] border border-[#f2c6ea] rounded-lg px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-gray-800">
+                    <Truck className="w-4 h-4 text-[#9f2089] shrink-0" aria-hidden="true" />
+                    <span>Courier Tracking Link Available</span>
+                  </div>
+                  <a
+                    href={order.trackingUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-[#9f2089] hover:bg-[#821970] rounded-md transition-colors"
+                  >
+                    <span>Track Courier</span>
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                  </a>
+                </div>
+              )}
 
               <div className="space-y-2">
                 {order.items.map((item, idx) => (
@@ -391,12 +514,48 @@ export function OrderHistoryList({
                   {order.houseStreet
                     ? `${order.houseStreet}, ${order.city || ''}, ${order.state || ''}`
                     : order.address}{' '}
-                  · PIN {order.pinCode} · WhatsApp {order.whatsappNumber}
+                  · PIN {order.pinCode} · Phone{' '}
+                  {order.phoneNumber || order.whatsappNumber}
+                  {order.whatsappNumber &&
+                  order.phoneNumber &&
+                  order.whatsappNumber !== order.phoneNumber
+                    ? ` · WhatsApp ${order.whatsappNumber}`
+                    : ''}
                 </div>
               )}
 
+              {!compact &&
+                Array.isArray(order.deliveryHistory) &&
+                order.deliveryHistory.length > 0 && (
+                  <div className="bg-[#F8F8FA] border border-gray-200 rounded-lg p-3 space-y-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-gray-500">
+                      Delivery History Updates
+                    </p>
+                    <div className="space-y-1.5">
+                      {[...order.deliveryHistory]
+                        .sort((a, b) => b.timestamp - a.timestamp)
+                        .map((entry, idx) => (
+                          <div
+                            key={`${order.id}-hist-${idx}`}
+                            className="flex flex-wrap items-center justify-between gap-2 text-xs"
+                          >
+                            <span className="text-gray-700">
+                              <span className="font-semibold text-gray-900">
+                                {entry.status}:
+                              </span>{' '}
+                              {getCustomerDeliveryMessage(entry)}
+                            </span>
+                            <span className="text-[11px] text-gray-400 tabular-nums">
+                              {formatOrderDate(entry.timestamp)}
+                            </span>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                )}
+
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-200 text-xs tabular-nums">
-                <div className="text-gray-500">
+                <div className="flex flex-wrap items-center gap-2 text-gray-500">
                   {order.couponCode && order.discountAmount > 0 ? (
                     <span>
                       Coupon {order.couponCode} (-
@@ -404,6 +563,18 @@ export function OrderHistoryList({
                     </span>
                   ) : (
                     <span>{order.paymentMode} · Free Delivery</span>
+                  )}
+                  {(order.status === 'Accepted' ||
+                    order.status === 'Shipped' ||
+                    order.status === 'Delivered') && (
+                    <button
+                      type="button"
+                      onClick={() => downloadTaxInvoicePdf(order)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-[#9f2089] bg-[#fdf2fa] border border-[#f2c6ea] hover:bg-[#fae4f5] rounded-md cursor-pointer"
+                    >
+                      <Download className="w-3 h-3" aria-hidden="true" />
+                      <span>Download Invoice</span>
+                    </button>
                   )}
                 </div>
                 <span className="text-sm font-extrabold text-[#9f2089]">

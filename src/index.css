@@ -17,6 +17,22 @@
   html {
     font-family: var(--font-sans);
     scroll-behavior: smooth;
+    overflow-x: clip;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
+  body {
+    overflow-x: clip;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    touch-action: manipulation;
   }
 }
 
@@ -42,4 +58,107 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+#nl-badge-frame {
+  display: none !important;
+}
+
+@keyframes kaju-splash-crest {
+  0% {
+    opacity: 0;
+    transform: scale(0.76) translateY(10px);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.03) translateY(-2px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes kaju-splash-ring {
+  0% {
+    opacity: 0;
+    transform: scale(0.7) rotate(-18deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes kaju-splash-stroke {
+  0% {
+    stroke-dashoffset: 260;
+    opacity: 0.25;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+@keyframes kaju-splash-rise {
+  0% {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes kaju-splash-rule {
+  0% {
+    opacity: 0;
+    transform: scaleX(0);
+  }
+  100% {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+@keyframes kaju-splash-progress {
+  0% {
+    transform: scaleX(0);
+  }
+  100% {
+    transform: scaleX(1);
+  }
+}
+
+.animate-kaju-crest {
+  animation: kaju-splash-crest 780ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-kaju-ring {
+  animation: kaju-splash-ring 950ms cubic-bezier(0.16, 1, 0.3, 1) 80ms both;
+}
+
+.animate-kaju-stroke {
+  stroke-dasharray: 260;
+  animation: kaju-splash-stroke 1100ms cubic-bezier(0.22, 1, 0.36, 1) 120ms both;
+}
+
+.animate-kaju-rise-1 {
+  animation: kaju-splash-rise 680ms cubic-bezier(0.16, 1, 0.3, 1) 240ms both;
+}
+
+.animate-kaju-rise-2 {
+  animation: kaju-splash-rise 680ms cubic-bezier(0.16, 1, 0.3, 1) 420ms both;
+}
+
+.animate-kaju-rule {
+  transform-origin: center;
+  animation: kaju-splash-rule 640ms cubic-bezier(0.16, 1, 0.3, 1) 340ms both;
+}
+
+.animate-kaju-progress {
+  transform-origin: left center;
+  animation: kaju-splash-progress 2050ms cubic-bezier(0.25, 0.8, 0.25, 1) 120ms both;
 }

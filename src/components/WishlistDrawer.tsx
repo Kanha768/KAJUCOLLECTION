@@ -1,7 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Heart, ShoppingCart, Trash2, X } from 'lucide-react';
 import { DRESS_SIZES, DressSize, Product } from '../types';
-import { calculateDiscountPercent, formatINR } from '../utils/format';
+import {
+  calculateDiscountPercent,
+  formatINR,
+  isProductOutOfStock,
+} from '../utils/format';
 import { ResilientImage } from './ResilientImage';
 
 interface WishlistDrawerProps {
@@ -86,6 +90,7 @@ export function WishlistDrawer({
           ) : (
             items.map((product) => {
               const size = selectedSizes[product.id];
+              const outOfStock = isProductOutOfStock(product);
               const discount = calculateDiscountPercent(
                 product.originalPrice,
                 product.offerPrice
@@ -163,18 +168,28 @@ export function WishlistDrawer({
 
                       <button
                         type="button"
+                        disabled={outOfStock}
                         onClick={() => {
+                          if (outOfStock) return;
                           if (!size) {
                             onRequestSize(product);
                             return;
                           }
                           onMoveToBag(product, size);
                         }}
-                        className="w-full py-2 px-3 min-h-[36px] inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-white bg-[#9f2089] hover:bg-[#821970] rounded-md transition-colors cursor-pointer"
+                        className={`w-full py-2 px-3 min-h-[36px] inline-flex items-center justify-center gap-1.5 text-xs font-semibold rounded-md transition-colors ${
+                          outOfStock
+                            ? 'bg-gray-200 text-gray-500 cursor-not-allowed'
+                            : 'text-white bg-[#9f2089] hover:bg-[#821970] cursor-pointer'
+                        }`}
                       >
                         <ShoppingCart className="w-3.5 h-3.5" />
                         <span>
-                          {size ? `Move to Cart (${size})` : 'Move to Cart'}
+                          {outOfStock
+                            ? 'Out of Stock'
+                            : size
+                              ? `Move to Cart (${size})`
+                              : 'Move to Cart'}
                         </span>
                       </button>
                     </div>

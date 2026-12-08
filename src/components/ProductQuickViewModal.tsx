@@ -17,6 +17,7 @@ import {
   formatINR,
   getProductImages,
   getProductReviewCount,
+  isProductOutOfStock,
 } from '../utils/format';
 import { ResilientImage } from './ResilientImage';
 
@@ -73,6 +74,7 @@ export function ProductQuickViewModal({
   );
   const safeRating = Math.min(5, Math.max(0, Number(product.rating) || 4.2));
   const reviewCount = getProductReviewCount(product);
+  const outOfStock = isProductOutOfStock(product);
 
   const handleCheckPin = (e: FormEvent) => {
     e.preventDefault();
@@ -91,6 +93,7 @@ export function ProductQuickViewModal({
   };
 
   const handleAdd = () => {
+    if (outOfStock) return;
     if (!selectedSize) {
       setSizeError(true);
       return;
@@ -101,6 +104,7 @@ export function ProductQuickViewModal({
   };
 
   const handleBuy = () => {
+    if (outOfStock) return;
     if (!selectedSize) {
       setSizeError(true);
       return;
@@ -236,6 +240,17 @@ export function ProductQuickViewModal({
                 <span className="inline-block px-2.5 py-0.5 text-xs font-medium bg-white border border-gray-200 text-gray-700 rounded-full">
                   Free Delivery
                 </span>
+                {outOfStock ? (
+                  <span className="inline-block px-2.5 py-0.5 text-xs font-bold bg-red-50 border border-red-200 text-red-700 rounded-full">
+                    Out of Stock
+                  </span>
+                ) : (
+                  typeof product.stockQuantity === 'number' && (
+                    <span className="inline-block px-2.5 py-0.5 text-xs font-semibold bg-emerald-50 border border-emerald-200 text-[#038D63] rounded-full tabular-nums">
+                      In Stock · {product.stockQuantity} available
+                    </span>
+                  )
+                )}
                 {product.originalPrice > product.offerPrice && (
                   <span className="text-xs font-semibold text-[#038D63] tabular-nums">
                     You save{' '}
@@ -361,14 +376,19 @@ export function ProductQuickViewModal({
             <div className="grid grid-cols-2 gap-3 pt-2 mt-auto">
               <button
                 type="button"
+                disabled={outOfStock}
                 onClick={handleAdd}
-                className={`py-3 px-4 min-h-[46px] inline-flex items-center justify-center gap-2 text-sm font-bold rounded-md border transition-colors cursor-pointer ${
-                  justAdded
-                    ? 'bg-[#038D63] border-[#038D63] text-white'
-                    : 'bg-white border-[#9f2089] text-[#9f2089] hover:bg-[#fdf2fa]'
+                className={`py-3 px-4 min-h-[46px] inline-flex items-center justify-center gap-2 text-sm font-bold rounded-md border transition-colors ${
+                  outOfStock
+                    ? 'bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed'
+                    : justAdded
+                      ? 'bg-[#038D63] border-[#038D63] text-white cursor-pointer'
+                      : 'bg-white border-[#9f2089] text-[#9f2089] hover:bg-[#fdf2fa] cursor-pointer'
                 }`}
               >
-                {justAdded ? (
+                {outOfStock ? (
+                  <span>Out of Stock</span>
+                ) : justAdded ? (
                   <>
                     <Check className="w-4 h-4" />
                     <span>Added ({selectedSize})</span>
@@ -383,11 +403,16 @@ export function ProductQuickViewModal({
 
               <button
                 type="button"
+                disabled={outOfStock}
                 onClick={handleBuy}
-                className="py-3 px-4 min-h-[46px] inline-flex items-center justify-center gap-2 text-sm font-bold text-white bg-[#9f2089] hover:bg-[#821970] rounded-md transition-colors cursor-pointer"
+                className={`py-3 px-4 min-h-[46px] inline-flex items-center justify-center gap-2 text-sm font-bold rounded-md transition-colors ${
+                  outOfStock
+                    ? 'bg-gray-200 text-gray-500 cursor-not-allowed'
+                    : 'text-white bg-[#9f2089] hover:bg-[#821970] cursor-pointer'
+                }`}
               >
                 <Zap className="w-4 h-4" />
-                <span>Buy Now</span>
+                <span>{outOfStock ? 'Unavailable' : 'Buy Now'}</span>
               </button>
             </div>
           </div>

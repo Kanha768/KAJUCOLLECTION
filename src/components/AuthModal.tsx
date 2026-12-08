@@ -41,6 +41,7 @@ interface AuthModalProps {
   user: User | null;
   initialTab?: AuthTab;
   onOpenAdminPanel?: () => void;
+  onOpenOrderHistory?: () => void;
   onProfileUpdated?: () => void;
 }
 
@@ -50,6 +51,7 @@ export function AuthModal({
   user,
   initialTab = 'auth',
   onOpenAdminPanel,
+  onOpenOrderHistory,
   onProfileUpdated,
 }: AuthModalProps) {
   const [activeTab, setActiveTab] = useState<AuthTab>(initialTab);
@@ -343,7 +345,7 @@ export function AuthModal({
               className="text-xl sm:text-2xl font-bold text-gray-900"
             >
               {activeTab === 'orders'
-                ? 'My Orders'
+                ? 'My Order History'
                 : user
                   ? 'My Account'
                   : mode === 'login'
@@ -355,13 +357,13 @@ export function AuthModal({
             <p className="text-xs sm:text-sm text-gray-500 mt-0.5">
               {activeTab === 'orders'
                 ? user
-                  ? 'View your order history and delivery status.'
+                  ? 'View your lifetime order history and delivery status.'
                   : 'View your saved orders or sign in to your account.'
                 : user
                   ? `Signed in as ${user.email}`
                   : mode === 'reset'
                     ? 'Enter your email address to receive a password reset link.'
-                    : 'Sign in to access My Account and My Orders.'}
+                    : 'Sign in to access My Account and My Order History.'}
             </p>
           </div>
           <button
@@ -499,7 +501,14 @@ export function AuthModal({
               <div className="bg-white border border-gray-200 rounded-xl divide-y divide-gray-200 overflow-hidden">
                 <button
                   type="button"
-                  onClick={() => setActiveTab('orders')}
+                  onClick={() => {
+                    if (onOpenOrderHistory) {
+                      onClose();
+                      onOpenOrderHistory();
+                    } else {
+                      setActiveTab('orders');
+                    }
+                  }}
                   className="w-full px-4 py-3.5 min-h-[48px] flex items-center justify-between gap-3 text-left hover:bg-gray-50 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#9f2089]"
                 >
                   <span className="flex items-center gap-3 min-w-0">
@@ -509,10 +518,10 @@ export function AuthModal({
                     />
                     <span>
                       <span className="block text-sm font-semibold text-gray-900">
-                        My Orders
+                        My Order History
                       </span>
                       <span className="block text-xs text-gray-500">
-                        View your order history and status
+                        View your lifetime order history and delivery status
                       </span>
                     </span>
                   </span>

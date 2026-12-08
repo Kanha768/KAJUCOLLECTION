@@ -42,7 +42,7 @@ export function BannerSection({
   if (loading) {
     return (
       <section className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-4">
-        <div className="w-full aspect-[16/9] sm:aspect-[21/8] rounded-xl bg-gray-200 animate-pulse" />
+        <div className="w-full aspect-[4/3] sm:aspect-[21/8] rounded-xl bg-gray-200 animate-pulse" />
       </section>
     );
   }
@@ -50,7 +50,7 @@ export function BannerSection({
   if (slides.length === 0) {
     return (
       <section className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-4">
-        <div className="relative w-full aspect-[16/9] sm:aspect-[21/8] rounded-xl overflow-hidden bg-[#2b1026]">
+        <div className="relative w-full aspect-[4/3] sm:aspect-[21/8] rounded-xl overflow-hidden bg-[#2b1026]">
           <ResilientImage
             src={DEFAULT_HERO_IMAGE}
             alt="KAJU COLLECTION seasonal women's dresses"
@@ -91,7 +91,7 @@ export function BannerSection({
       aria-label="Promotional campaigns"
       className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-4"
     >
-      <div className="relative w-full aspect-[16/9] sm:aspect-[21/8] rounded-xl overflow-hidden bg-[#2b1026] group">
+      <div className="relative w-full aspect-[4/3] sm:aspect-[21/8] rounded-xl overflow-hidden bg-[#2b1026] group">
         {slides.map((slide, idx) => {
           const isActive = idx === safeIndex;
           const isBefore = idx < safeIndex;
@@ -158,9 +158,9 @@ export function BannerSection({
                 );
               }}
               aria-label="Previous banner"
-              className="absolute left-3 top-1/2 -translate-y-1/2 z-20 w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white/85 hover:bg-white text-gray-800 shadow-md flex items-center justify-center transition-colors cursor-pointer"
+              className="absolute left-2 sm:left-3 top-1/2 -translate-y-1/2 z-20 w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-white/85 hover:bg-white text-gray-800 shadow-md flex items-center justify-center transition-colors cursor-pointer"
             >
-              <ChevronLeft className="w-5 h-5" />
+              <ChevronLeft className="w-4 h-4 sm:w-5 sm:h-5" />
             </button>
 
             <button
@@ -170,9 +170,9 @@ export function BannerSection({
                 setActiveIndex((prev) => (prev + 1) % slides.length);
               }}
               aria-label="Next banner"
-              className="absolute right-3 top-1/2 -translate-y-1/2 z-20 w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white/85 hover:bg-white text-gray-800 shadow-md flex items-center justify-center transition-colors cursor-pointer"
+              className="absolute right-2 sm:right-3 top-1/2 -translate-y-1/2 z-20 w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-white/85 hover:bg-white text-gray-800 shadow-md flex items-center justify-center transition-colors cursor-pointer"
             >
-              <ChevronRight className="w-5 h-5" />
+              <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5" />
             </button>
 
             <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5">

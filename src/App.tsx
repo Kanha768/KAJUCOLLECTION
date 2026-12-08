@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, updateProfile, User } from 'firebase/auth';
 import {
   collection,
@@ -7,7 +7,16 @@ import {
   query,
   where,
 } from 'firebase/firestore';
-import { AlertCircle, Mail } from 'lucide-react';
+import {
+  AlertCircle,
+  Bell,
+  CheckCircle2,
+  ExternalLink,
+  Mail,
+  Truck,
+  X,
+  XCircle,
+} from 'lucide-react';
 import { AdminPanel } from './components/AdminPanel';
 import { AuthModal } from './components/AuthModal';
 import { BannerSection } from './components/BannerSection';
@@ -22,6 +31,7 @@ import { ProductQuickViewModal } from './components/ProductQuickViewModal';
 import { ShoppingBagDrawer } from './components/ShoppingBagDrawer';
 import { SizeSelectModal } from './components/SizeSelectModal';
 import { SortBar } from './components/SortBar';
+import { SplashScreen } from './components/SplashScreen';
 import { TrustStrip } from './components/TrustStrip';
 import { WishlistDrawer } from './components/WishlistDrawer';
 import {
@@ -37,13 +47,41 @@ import {
   CartItem,
   Category,
   Coupon,
+  CouponPaymentScope,
+  DeliveryHistoryEntry,
   DressSize,
+  Order,
+  OrderStatus,
+  PaymentMode,
   Product,
   SortOption,
 } from './types';
+import {
+  formatOrderDisplayId,
+  getCustomerDeliveryMessage,
+  isProductOutOfStock,
+  isSafeHttpUrl,
+} from './utils/format';
 
 const BAG_STORAGE_KEY = 'kaju_collection_bag_v1';
 const WISHLIST_STORAGE_KEY = 'kaju_collection_wishlist_v1';
+const LOCAL_ORDERS_KEY = 'kaju_collection_local_orders_v1';
+
+interface WebsiteOrderNotification {
+  id: string;
+  orderId: string;
+  status: OrderStatus;
+  message: string;
+  trackingUrl?: string;
+  timestamp: number;
+}
+
+interface SeenOrderSnapshot {
+  status: OrderStatus;
+  lastUpdatedAt: number;
+  trackingUrl?: string;
+  historyCount: number;
+}
 
 function StorefrontApp() {
   const [currentView, setCurrentView] = useState<AppView>(() =>
@@ -58,6 +96,7 @@ function StorefrontApp() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [, setProfileVersion] = useState(0);
+  const [showSplash, setShowSplash] = useState(true);
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [bagOpen, setBagOpen] = useState(false);
@@ -110,7 +149,16 @@ function StorefrontApp() {
     }
   });
 
+  const [orderNotifications, setOrderNotifications] = useState<
+    WebsiteOrderNotification[]
+  >([]);
+  const cloudOrdersRef = useRef<Order[]>([]);
+
   const adminStatus = isAdminUser(user);
+
+  const dismissOrderNotification = useCallback((id: string) => {
+    setOrderNotifications((prev) => prev.filter((item) => item.id !== id));
+  }, []);
 
   useEffect(() => {
     try {
@@ -178,6 +226,273 @@ function StorefrontApp() {
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
+
+  // Watch customer order delivery history updates (real-time + 30s check) and send website notifications
+  useEffect(() => {
+    if (!user?.uid) {
+      cloudOrdersRef.current = [];
+      setOrderNotifications([]);
+      return;
+    }
+
+    const seenKey = `kaju_seen_order_updates_${user.uid}`;
+
+    const readSeenMap = (): Record<string, SeenOrderSnapshot> => {
+      try {
+        const raw = window.localStorage.getItem(seenKey);
+        if (!raw) return {};
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object'
+          ? (parsed as Record<string, SeenOrderSnapshot>)
+          : {};
+      } catch {
+        return {};
+      }
+    };
+
+    const writeSeenMap = (map: Record<string, SeenOrderSnapshot>) => {
+      try {
+        window.localStorage.setItem(seenKey, JSON.stringify(map));
+      } catch {
+        // Ignore storage errors
+      }
+    };
+
+    const pushNotification = (order: Order, message: string) => {
+      const notifId = `${order.id}-${order.status}-${order.lastUpdatedAt ?? Date.now()}`;
+      setOrderNotifications((prev) => {
+        if (prev.some((n) => n.id === notifId)) return prev;
+        const nextItem: WebsiteOrderNotification = {
+          id: notifId,
+          orderId: order.id,
+          status: order.status,
+          message,
+          trackingUrl: isSafeHttpUrl(order.trackingUrl)
+            ? order.trackingUrl
+            : undefined,
+          timestamp: Date.now(),
+        };
+        return [nextItem, ...prev].slice(0, 4);
+      });
+
+      window.setTimeout(() => {
+        setOrderNotifications((prev) => prev.filter((n) => n.id !== notifId));
+      }, 30000);
+
+      if (
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        window.Notification.permission === 'granted'
+      ) {
+        try {
+          new window.Notification(
+            `KAJU COLLECTION · Order #${formatOrderDisplayId(order.id)}`,
+            { body: message }
+          );
+        } catch {
+          // Ignore browser Notification constructor errors
+        }
+      }
+    };
+
+    const buildUpdateMessage = (order: Order): string => {
+      const latestHistory =
+        Array.isArray(order.deliveryHistory) && order.deliveryHistory.length > 0
+          ? order.deliveryHistory[order.deliveryHistory.length - 1]
+          : null;
+      if (latestHistory) return getCustomerDeliveryMessage(latestHistory);
+
+      if (order.status === 'Accepted') {
+        return 'Order accepted and confirmed.';
+      }
+      if (order.status === 'Shipped') {
+        return isSafeHttpUrl(order.trackingUrl)
+          ? 'Order shipped. Now you can track your order.'
+          : 'Order shipped via courier.';
+      }
+      if (order.status === 'Delivered') {
+        return 'Order delivered successfully.';
+      }
+      if (order.status === 'Rejected') {
+        return 'Order cancelled by the store.';
+      }
+      return 'Order status updated.';
+    };
+
+    const evaluateOrders = () => {
+      let localList: Order[] = [];
+      try {
+        const rawLocal = window.localStorage.getItem(LOCAL_ORDERS_KEY);
+        const parsed = rawLocal ? JSON.parse(rawLocal) : [];
+        if (Array.isArray(parsed)) {
+          localList = parsed.filter(
+            (o: Order) => o && (o.userId === user.uid || !o.userId)
+          );
+        }
+      } catch {
+        localList = [];
+      }
+
+      const byId = new Map<string, Order>();
+      for (const o of cloudOrdersRef.current) {
+        byId.set(o.id, o);
+      }
+      for (const lo of localList) {
+        if (!byId.has(lo.id)) {
+          byId.set(lo.id, lo);
+        }
+      }
+
+      const combined = Array.from(byId.values());
+      if (combined.length === 0) return;
+
+      const seenMap = readSeenMap();
+      let seenDirty = false;
+      const nowMs = Date.now();
+
+      for (const order of combined) {
+        const lastUpdatedAt =
+          typeof order.lastUpdatedAt === 'number' ? order.lastUpdatedAt : 0;
+        const historyCount = Array.isArray(order.deliveryHistory)
+          ? order.deliveryHistory.length
+          : 0;
+        const trackingUrl = isSafeHttpUrl(order.trackingUrl)
+          ? order.trackingUrl
+          : undefined;
+        const prev = seenMap[order.id];
+
+        if (!prev) {
+          seenMap[order.id] = {
+            status: order.status,
+            lastUpdatedAt,
+            trackingUrl,
+            historyCount,
+          };
+          seenDirty = true;
+          if (
+            order.status !== 'Pending' &&
+            lastUpdatedAt > 0 &&
+            nowMs - lastUpdatedAt < 60000
+          ) {
+            pushNotification(order, buildUpdateMessage(order));
+          }
+          continue;
+        }
+
+        const statusChanged = prev.status !== order.status;
+        const timestampAdvanced =
+          lastUpdatedAt > 0 && lastUpdatedAt > prev.lastUpdatedAt;
+        const trackingAddedOrChanged =
+          Boolean(trackingUrl) && trackingUrl !== prev.trackingUrl;
+        const historyGrew = historyCount > prev.historyCount;
+
+        if (
+          statusChanged ||
+          timestampAdvanced ||
+          trackingAddedOrChanged ||
+          historyGrew
+        ) {
+          seenMap[order.id] = {
+            status: order.status,
+            lastUpdatedAt: Math.max(lastUpdatedAt, prev.lastUpdatedAt),
+            trackingUrl: trackingUrl ?? prev.trackingUrl,
+            historyCount: Math.max(historyCount, prev.historyCount),
+          };
+          seenDirty = true;
+          pushNotification(order, buildUpdateMessage(order));
+        }
+      }
+
+      if (seenDirty) {
+        writeSeenMap(seenMap);
+      }
+    };
+
+    const q = query(
+      collection(db, 'orders'),
+      where('userId', '==', user.uid),
+      limit(50)
+    );
+
+    const unsubOrders = onSnapshot(
+      q,
+      (snap) => {
+        cloudOrdersRef.current = snap.docs.map((docSnap) => {
+          const data = docSnap.data();
+          const paymentMode: PaymentMode =
+            data.paymentMode === 'Pay Online via UPI'
+              ? 'Pay Online via UPI'
+              : data.paymentMode === 'UPI'
+                ? 'UPI'
+                : 'Cash on Delivery';
+
+          return {
+            id: docSnap.id,
+            userId: data.userId ? String(data.userId) : null,
+            userEmail: data.userEmail ? String(data.userEmail) : null,
+            customerName: String(data.customerName || ''),
+            phoneNumber: data.phoneNumber
+              ? String(data.phoneNumber)
+              : undefined,
+            whatsappNumber: String(data.whatsappNumber || ''),
+            address: String(data.address || ''),
+            pinCode: String(data.pinCode || ''),
+            paymentMode,
+            items: Array.isArray(data.items) ? data.items : [],
+            subtotal: Number(data.subtotal) || 0,
+            discountAmount: Number(data.discountAmount) || 0,
+            couponCode: data.couponCode ? String(data.couponCode) : null,
+            totalAmount: Number(data.totalAmount) || 0,
+            status: ([
+              'Pending',
+              'Accepted',
+              'Rejected',
+              'Shipped',
+              'Delivered',
+            ].includes(data.status)
+              ? data.status
+              : 'Pending') as OrderStatus,
+            trackingUrl: isSafeHttpUrl(data.trackingUrl)
+              ? String(data.trackingUrl).trim()
+              : undefined,
+            labelNumber: data.labelNumber
+              ? String(data.labelNumber)
+              : undefined,
+            invoiceNumber: data.invoiceNumber
+              ? String(data.invoiceNumber)
+              : undefined,
+            lastUpdatedAt:
+              typeof data.lastUpdatedAt === 'number'
+                ? data.lastUpdatedAt
+                : undefined,
+            deliveryHistory: Array.isArray(data.deliveryHistory)
+              ? (data.deliveryHistory as DeliveryHistoryEntry[])
+              : undefined,
+            acceptedAt: data.acceptedAt,
+            shippedAt: data.shippedAt,
+            createdAt: data.createdAt,
+          };
+        });
+        evaluateOrders();
+      },
+      () => {
+        // Fallback silently to local order cache check when cloud read is restricted
+        evaluateOrders();
+      }
+    );
+
+    evaluateOrders();
+    window.addEventListener('kaju-orders-updated', evaluateOrders);
+    window.addEventListener('storage', evaluateOrders);
+    const interval = window.setInterval(evaluateOrders, 30000);
+
+    return () => {
+      unsubOrders();
+      window.removeEventListener('kaju-orders-updated', evaluateOrders);
+      window.removeEventListener('storage', evaluateOrders);
+      window.clearInterval(interval);
+    };
+  }, [user?.uid]);
 
   // Subscribe to active banners (where active == true)
   useEffect(() => {
@@ -321,6 +636,11 @@ function StorefrontApp() {
                 typeof data.reviewCount === 'number'
                   ? data.reviewCount
                   : undefined,
+              inStock: data.inStock !== false,
+              stockQuantity:
+                typeof data.stockQuantity === 'number'
+                  ? Math.max(0, Math.floor(data.stockQuantity))
+                  : undefined,
               createdAt: data.createdAt,
             };
           })
@@ -349,11 +669,17 @@ function StorefrontApp() {
         setCoupons(
           snap.docs.map((d) => {
             const data = d.data();
+            const rawPayMode = data.applicablePaymentMode;
+            const applicablePaymentMode: CouponPaymentScope =
+              rawPayMode === 'online_only' || rawPayMode === 'cod_only'
+                ? rawPayMode
+                : 'both';
             return {
               id: d.id,
               code: String(data.code || ''),
               discountPercent: Number(data.discountPercent) || 0,
               applicableCategory: String(data.applicableCategory || 'all'),
+              applicablePaymentMode,
               createdAt: data.createdAt,
             };
           })
@@ -402,6 +728,20 @@ function StorefrontApp() {
     return list;
   }, [products, selectedCategory, searchQuery, sortBy]);
 
+  const liveWishlistItems = useMemo(
+    () => wishlistItems.map((w) => products.find((p) => p.id === w.id) ?? w),
+    [wishlistItems, products]
+  );
+
+  const liveQuickViewProduct = useMemo(
+    () =>
+      quickViewProduct
+        ? (products.find((p) => p.id === quickViewProduct.id) ??
+          quickViewProduct)
+        : null,
+    [quickViewProduct, products]
+  );
+
   const wishlistIds = useMemo(
     () => new Set(wishlistItems.map((item) => item.id)),
     [wishlistItems]
@@ -434,20 +774,34 @@ function StorefrontApp() {
   };
 
   const handleAddToBag = (product: Product, size: DressSize) => {
-    const key = `${product.id}_${size}`;
+    const liveProduct = products.find((p) => p.id === product.id) ?? product;
+    if (isProductOutOfStock(liveProduct)) return;
+    const key = `${liveProduct.id}_${size}`;
     setBagItems((prev) => {
+      if (typeof liveProduct.stockQuantity === 'number') {
+        const totalInBag = prev
+          .filter((item) => item.product.id === liveProduct.id)
+          .reduce((sum, item) => sum + item.quantity, 0);
+        if (totalInBag >= liveProduct.stockQuantity) {
+          return prev;
+        }
+      }
       const existing = prev.find((item) => item.key === key);
       if (existing) {
         return prev.map((item) =>
-          item.key === key ? { ...item, quantity: item.quantity + 1 } : item
+          item.key === key
+            ? { ...item, product: liveProduct, quantity: item.quantity + 1 }
+            : item
         );
       }
-      return [...prev, { key, product, size, quantity: 1 }];
+      return [...prev, { key, product: liveProduct, size, quantity: 1 }];
     });
   };
 
   const handleAddAndGoToCheckout = (product: Product, size: DressSize) => {
-    handleAddToBag(product, size);
+    const liveProduct = products.find((p) => p.id === product.id) ?? product;
+    if (isProductOutOfStock(liveProduct)) return;
+    handleAddToBag(liveProduct, size);
     setQuickViewProduct(null);
     setWishlistOpen(false);
     setBagOpen(false);
@@ -474,20 +828,38 @@ function StorefrontApp() {
   };
 
   const handleMoveWishlistToBag = (product: Product, size: DressSize) => {
+    const liveProduct = products.find((p) => p.id === product.id) ?? product;
+    if (isProductOutOfStock(liveProduct)) return;
     setWishlistItems((prev) => prev.filter((item) => item.id !== product.id));
-    handleAddAndGoToCheckout(product, size);
+    handleAddAndGoToCheckout(liveProduct, size);
   };
 
   const handleUpdateQuantity = (key: string, delta: number) => {
-    setBagItems((prev) =>
-      prev
+    setBagItems((prev) => {
+      if (delta > 0) {
+        const target = prev.find((item) => item.key === key);
+        if (target) {
+          const liveProduct =
+            products.find((p) => p.id === target.product.id) ?? target.product;
+          if (isProductOutOfStock(liveProduct)) return prev;
+          if (typeof liveProduct.stockQuantity === 'number') {
+            const totalInBag = prev
+              .filter((item) => item.product.id === liveProduct.id)
+              .reduce((sum, item) => sum + item.quantity, 0);
+            if (totalInBag + delta > liveProduct.stockQuantity) {
+              return prev;
+            }
+          }
+        }
+      }
+      return prev
         .map((item) =>
           item.key === key
             ? { ...item, quantity: item.quantity + delta }
             : item
         )
-        .filter((item) => item.quantity > 0)
-    );
+        .filter((item) => item.quantity > 0);
+    });
   };
 
   const handleRemoveItem = (key: string) => {
@@ -502,6 +874,7 @@ function StorefrontApp() {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F5F5F7] text-[#1F2937]">
+      {showSplash && <SplashScreen onComplete={() => setShowSplash(false)} />}
       <Header
         currentView={currentView}
         onNavigate={handleNavigate}
@@ -551,6 +924,7 @@ function StorefrontApp() {
           <CheckoutPage
             user={user}
             items={bagItems}
+            products={products}
             coupons={coupons}
             onUpdateQuantity={handleUpdateQuantity}
             onRemoveItem={handleRemoveItem}
@@ -904,13 +1278,16 @@ function StorefrontApp() {
         user={user}
         initialTab="auth"
         onOpenAdminPanel={() => handleNavigate('admin')}
+        onOpenOrderHistory={() => handleNavigate('orders')}
         onProfileUpdated={() => setProfileVersion((v) => v + 1)}
       />
 
       <ProductQuickViewModal
-        product={quickViewProduct}
+        product={liveQuickViewProduct}
         isWishlisted={
-          quickViewProduct ? wishlistIds.has(quickViewProduct.id) : false
+          liveQuickViewProduct
+            ? wishlistIds.has(liveQuickViewProduct.id)
+            : false
         }
         onClose={() => setQuickViewProduct(null)}
         onToggleWishlist={handleToggleWishlist}
@@ -921,7 +1298,7 @@ function StorefrontApp() {
       <WishlistDrawer
         isOpen={wishlistOpen}
         onClose={() => setWishlistOpen(false)}
-        items={wishlistItems}
+        items={liveWishlistItems}
         onRemoveFromWishlist={(id) =>
           setWishlistItems((prev) => prev.filter((item) => item.id !== id))
         }
@@ -954,6 +1331,105 @@ function StorefrontApp() {
         onSelectPolicy={setActivePolicy}
         onClose={() => setActivePolicy(null)}
       />
+
+      {/* Website Delivery History Notifications */}
+      {orderNotifications.length > 0 && (
+        <aside
+          aria-live="polite"
+          aria-label="Order delivery notifications"
+          className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-4 z-50 w-[calc(100vw-2rem)] max-w-sm space-y-2.5"
+        >
+          {orderNotifications.map((notif) => {
+            const isRejected = notif.status === 'Rejected';
+            const isShipped = notif.status === 'Shipped';
+            const isPositive =
+              notif.status === 'Accepted' || notif.status === 'Delivered';
+
+            return (
+              <div
+                key={notif.id}
+                role="status"
+                className={`bg-white rounded-xl shadow-lg border p-4 space-y-2.5 ${
+                  isRejected
+                    ? 'border-red-300'
+                    : isPositive
+                      ? 'border-emerald-300'
+                      : 'border-[#f2c6ea]'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 ${
+                        isRejected
+                          ? 'bg-red-50 text-red-600'
+                          : isPositive
+                            ? 'bg-emerald-50 text-[#038D63]'
+                            : 'bg-[#fdf2fa] text-[#9f2089]'
+                      }`}
+                    >
+                      {isRejected ? (
+                        <XCircle className="w-4 h-4" aria-hidden="true" />
+                      ) : isShipped ? (
+                        <Truck className="w-4 h-4" aria-hidden="true" />
+                      ) : isPositive ? (
+                        <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                      ) : (
+                        <Bell className="w-4 h-4" aria-hidden="true" />
+                      )}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold text-gray-900 truncate">
+                        Order #{formatOrderDisplayId(notif.orderId)} ·{' '}
+                        {notif.status}
+                      </p>
+                      <p className="text-[11px] text-gray-500">
+                        Delivery History Update
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => dismissOrderNotification(notif.id)}
+                    aria-label="Dismiss notification"
+                    className="p-1 text-gray-400 hover:text-gray-700 rounded cursor-pointer shrink-0"
+                  >
+                    <X className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </div>
+
+                <p className="text-xs text-gray-700 leading-relaxed">
+                  {notif.message}
+                </p>
+
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      dismissOrderNotification(notif.id);
+                      handleNavigate('orders');
+                    }}
+                    className="px-3 py-1.5 text-xs font-bold text-white bg-[#9f2089] hover:bg-[#821970] rounded-md transition-colors cursor-pointer"
+                  >
+                    View Order
+                  </button>
+                  {notif.trackingUrl && (
+                    <a
+                      href={notif.trackingUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-[#9f2089] bg-[#fdf2fa] border border-[#f2c6ea] hover:bg-[#fae6f5] rounded-md transition-colors"
+                    >
+                      <span>Track Courier</span>
+                      <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                    </a>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </aside>
+      )}
     </div>
   );
 }

@@ -13,6 +13,7 @@ import {
   formatINR,
   getProductImages,
   getProductReviewCount,
+  isProductOutOfStock,
 } from '../utils/format';
 import { ResilientImage } from './ResilientImage';
 
@@ -46,8 +47,10 @@ export function ProductCard({
   );
   const safeRating = Math.min(5, Math.max(0, Number(product.rating) || 4.2));
   const reviewCount = getProductReviewCount(product);
+  const outOfStock = isProductOutOfStock(product);
 
   const handleAdd = () => {
+    if (outOfStock) return;
     if (!selectedSize) {
       onRequestSize(product);
       return;
@@ -75,11 +78,17 @@ export function ProductCard({
           />
         </button>
 
-        {/* Top-Left Discount Badge */}
-        {discountPercent > 0 && (
-          <span className="absolute top-2.5 left-2.5 px-2 py-0.5 text-[11px] font-bold bg-[#9f2089] text-white rounded-sm tabular-nums shadow-xs pointer-events-none">
-            {discountPercent}% OFF
+        {/* Top-Left Discount / Out of Stock Badge */}
+        {outOfStock ? (
+          <span className="absolute top-2.5 left-2.5 px-2.5 py-0.5 text-[11px] font-bold bg-red-600 text-white rounded-sm shadow-xs pointer-events-none">
+            Out of Stock
           </span>
+        ) : (
+          discountPercent > 0 && (
+            <span className="absolute top-2.5 left-2.5 px-2 py-0.5 text-[11px] font-bold bg-[#9f2089] text-white rounded-sm tabular-nums shadow-xs pointer-events-none">
+              {discountPercent}% OFF
+            </span>
+          )
         )}
 
         {/* Top-Right Wishlist Heart */}
@@ -183,11 +192,18 @@ export function ProductCard({
           )}
         </div>
 
-        {/* Free Delivery Grey Pill */}
-        <div className="mt-2">
+        {/* Free Delivery & Stock Indicator */}
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
           <span className="inline-block px-2 py-0.5 text-[11px] font-medium bg-gray-100 text-gray-600 rounded-full">
             Free Delivery
           </span>
+          {!outOfStock &&
+            typeof product.stockQuantity === 'number' &&
+            product.stockQuantity <= 5 && (
+              <span className="inline-block px-2 py-0.5 text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200 rounded-full tabular-nums">
+                Only {product.stockQuantity} left
+              </span>
+            )}
         </div>
 
         {/* Green Star Rating Pill + Review Count */}
@@ -210,14 +226,17 @@ export function ProductCard({
                 <button
                   key={size}
                   type="button"
+                  disabled={outOfStock}
                   onClick={() =>
                     setSelectedSize((prev) => (prev === size ? null : size))
                   }
                   aria-pressed={isSelected}
-                  className={`h-7 text-[11px] font-semibold rounded-full border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089] ${
-                    isSelected
-                      ? 'bg-[#fdf2fa] text-[#9f2089] border-[#9f2089]'
-                      : 'bg-white text-gray-700 border-gray-300 hover:border-gray-400'
+                  className={`h-8 sm:h-7 text-[11px] font-semibold rounded-full border transition-colors ${
+                    outOfStock
+                      ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed'
+                      : isSelected
+                        ? 'bg-[#fdf2fa] text-[#9f2089] border-[#9f2089] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089]'
+                        : 'bg-white text-gray-700 border-gray-300 hover:border-gray-400 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089]'
                   }`}
                 >
                   {size}
@@ -228,14 +247,19 @@ export function ProductCard({
 
           <button
             type="button"
+            disabled={outOfStock}
             onClick={handleAdd}
-            className={`w-full py-2 px-3 min-h-[38px] inline-flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089] focus-visible:ring-offset-1 ${
-              justAdded
-                ? 'bg-[#038D63] text-white'
-                : 'bg-[#9f2089] hover:bg-[#821970] text-white'
+            className={`w-full py-2 px-3 min-h-[40px] inline-flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089] focus-visible:ring-offset-1 ${
+              outOfStock
+                ? 'bg-gray-200 text-gray-500 cursor-not-allowed'
+                : justAdded
+                  ? 'bg-[#038D63] text-white cursor-pointer'
+                  : 'bg-[#9f2089] hover:bg-[#821970] text-white cursor-pointer'
             }`}
           >
-            {justAdded ? (
+            {outOfStock ? (
+              <span>Out of Stock</span>
+            ) : justAdded ? (
               <>
                 <Check className="w-4 h-4" aria-hidden="true" />
                 <span>Added ({selectedSize})</span>

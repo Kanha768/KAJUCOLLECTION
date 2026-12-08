@@ -14,13 +14,27 @@ import {
   Truck,
 } from 'lucide-react';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
-import { CartItem, Coupon, Order, OrderItem, PaymentMode } from '../types';
-import { formatINR, generateKajuOrderId } from '../utils/format';
+import {
+  CartItem,
+  Coupon,
+  Order,
+  OrderItem,
+  PaymentMode,
+  Product,
+} from '../types';
+import {
+  formatINR,
+  generateKajuOrderId,
+  getOrderInvoiceNumber,
+  getOrderLabelNumber,
+  isProductOutOfStock,
+} from '../utils/format';
 import { ResilientImage } from './ResilientImage';
 
 interface CheckoutPageProps {
   user: User | null;
   items: CartItem[];
+  products?: Product[];
   coupons: Coupon[];
   onUpdateQuantity: (key: string, delta: number) => void;
   onRemoveItem: (key: string) => void;
@@ -41,6 +55,7 @@ interface PlacedOrderSummary {
 export function CheckoutPage({
   user,
   items,
+  products = [],
   coupons,
   onUpdateQuantity,
   onRemoveItem,
@@ -58,6 +73,7 @@ export function CheckoutPage({
   const [customerName, setCustomerName] = useState(
     () => user?.displayName?.trim() || ''
   );
+  const [phoneNumber, setPhoneNumber] = useState('');
   const [whatsappNumber, setWhatsappNumber] = useState('');
   const [houseStreet, setHouseStreet] = useState('');
   const [city, setCity] = useState('');
@@ -99,9 +115,26 @@ export function CheckoutPage({
     [items]
   );
 
-  const { discountAmount, eligibleSubtotal } = useMemo(() => {
+  const isCouponPaymentCompatible = (
+    coupon: Coupon,
+    mode: PaymentMode
+  ): boolean => {
+    const scope = coupon.applicablePaymentMode || 'both';
+    if (scope === 'online_only') {
+      return mode === 'Pay Online via UPI' || mode === 'UPI';
+    }
+    if (scope === 'cod_only') {
+      return mode === 'Cash on Delivery';
+    }
+    return true;
+  };
+
+  const { discountAmount, eligibleSubtotal, paymentEligible } = useMemo(() => {
     if (!appliedCoupon || items.length === 0) {
-      return { discountAmount: 0, eligibleSubtotal: 0 };
+      return { discountAmount: 0, eligibleSubtotal: 0, paymentEligible: true };
+    }
+    if (!isCouponPaymentCompatible(appliedCoupon, paymentMode)) {
+      return { discountAmount: 0, eligibleSubtotal: 0, paymentEligible: false };
     }
     const target = appliedCoupon.applicableCategory.trim().toLowerCase();
     const eligible = items.reduce((sum, item) => {
@@ -114,8 +147,12 @@ export function CheckoutPage({
     const discount = Math.round(
       (eligible * appliedCoupon.discountPercent) / 100
     );
-    return { discountAmount: discount, eligibleSubtotal: eligible };
-  }, [appliedCoupon, items]);
+    return {
+      discountAmount: discount,
+      eligibleSubtotal: eligible,
+      paymentEligible: true,
+    };
+  }, [appliedCoupon, items, paymentMode]);
 
   const totalAmount = Math.max(0, subtotal - discountAmount);
   const totalSavings = mrpDiscountSavings + discountAmount;
@@ -139,6 +176,18 @@ export function CheckoutPage({
       return;
     }
 
+    if (!isCouponPaymentCompatible(found, paymentMode)) {
+      setAppliedCoupon(null);
+      setCouponMessage({
+        type: 'error',
+        text:
+          found.applicablePaymentMode === 'online_only'
+            ? `Code ${found.code} is valid for Online Payment (UPI) orders only.`
+            : `Code ${found.code} is valid for Cash on Delivery orders only.`,
+      });
+      return;
+    }
+
     const target = found.applicableCategory.trim().toLowerCase();
     const matchingSubtotal = items.reduce((sum, item) => {
       const itemCat = item.product.category.trim().toLowerCase();
@@ -157,13 +206,20 @@ export function CheckoutPage({
       return;
     }
 
+    const paymentScopeHint =
+      found.applicablePaymentMode === 'online_only'
+        ? ' (Online UPI only)'
+        : found.applicablePaymentMode === 'cod_only'
+          ? ' (Cash on Delivery only)'
+          : '';
+
     setAppliedCoupon(found);
     setCouponMessage({
       type: 'success',
       text:
         target === 'all'
-          ? `${found.code} applied — ${found.discountPercent}% off all dresses`
-          : `${found.code} applied — ${found.discountPercent}% off ${found.applicableCategory}`,
+          ? `${found.code} applied — ${found.discountPercent}% off all dresses${paymentScopeHint}`
+          : `${found.code} applied — ${found.discountPercent}% off ${found.applicableCategory}${paymentScopeHint}`,
     });
   };
 
@@ -182,8 +238,39 @@ export function CheckoutPage({
       return;
     }
 
+    if (products.length > 0) {
+      const requestedQtyByProduct = new Map<string, number>();
+      for (const item of items) {
+        requestedQtyByProduct.set(
+          item.product.id,
+          (requestedQtyByProduct.get(item.product.id) || 0) + item.quantity
+        );
+      }
+      for (const item of items) {
+        const liveProduct = products.find((p) => p.id === item.product.id);
+        if (!liveProduct) continue;
+        if (isProductOutOfStock(liveProduct)) {
+          setOrderError(
+            `"${liveProduct.title}" is currently out of stock. Please remove it from your cart to continue.`
+          );
+          return;
+        }
+        const totalRequested = requestedQtyByProduct.get(liveProduct.id) || 0;
+        if (
+          typeof liveProduct.stockQuantity === 'number' &&
+          totalRequested > liveProduct.stockQuantity
+        ) {
+          setOrderError(
+            `Only ${liveProduct.stockQuantity} unit(s) left in stock for "${liveProduct.title}". Please adjust your cart quantity.`
+          );
+          return;
+        }
+      }
+    }
+
     const cleanName = customerName.trim();
-    const digitsOnlyPhone = whatsappNumber.replace(/\D/g, '').slice(-10);
+    const digitsOnlyPhone = phoneNumber.replace(/\D/g, '').slice(-10);
+    const digitsOnlyWhatsapp = whatsappNumber.replace(/\D/g, '').slice(-10);
     const cleanHouse = houseStreet.trim();
     const cleanCity = city.trim();
     const cleanState = stateName.trim();
@@ -194,7 +281,23 @@ export function CheckoutPage({
       return;
     }
     if (digitsOnlyPhone.length !== 10) {
-      setOrderError('Please enter a valid 10-digit WhatsApp mobile number.');
+      setOrderError('Please enter a valid 10-digit Phone Number.');
+      return;
+    }
+    if (paymentMode === 'Pay Online via UPI' && digitsOnlyWhatsapp.length !== 10) {
+      setOrderError(
+        'Both Phone Number and 10-digit WhatsApp Number are required for Pay Online via UPI.'
+      );
+      return;
+    }
+    if (
+      paymentMode === 'Cash on Delivery' &&
+      whatsappNumber.trim().length > 0 &&
+      digitsOnlyWhatsapp.length !== 10
+    ) {
+      setOrderError(
+        'Please enter a valid 10-digit WhatsApp Number or leave it blank for Cash on Delivery.'
+      );
       return;
     }
     if (!cleanHouse || !cleanCity || !cleanState) {
@@ -224,11 +327,14 @@ export function CheckoutPage({
 
     setSubmitting(true);
     try {
+      const customOrderId = generateKajuOrderId();
+      const nowMs = Date.now();
       const orderPayload = {
         userId: currentUid,
         userEmail: currentEmail,
         customerName: cleanName.slice(0, 120),
-        whatsappNumber: digitsOnlyPhone,
+        phoneNumber: digitsOnlyPhone,
+        whatsappNumber: digitsOnlyWhatsapp || digitsOnlyPhone,
         address: combinedAddress.slice(0, 500),
         houseStreet: cleanHouse.slice(0, 240),
         city: cleanCity.slice(0, 80),
@@ -242,10 +348,19 @@ export function CheckoutPage({
           appliedCoupon && discountAmount > 0 ? appliedCoupon.code : null,
         totalAmount,
         status: 'Pending' as const,
+        labelNumber: getOrderLabelNumber(customOrderId),
+        invoiceNumber: getOrderInvoiceNumber(customOrderId),
+        lastUpdatedAt: nowMs,
+        deliveryHistory: [
+          {
+            status: 'Pending' as const,
+            message: 'Order placed successfully.',
+            timestamp: nowMs,
+          },
+        ],
         createdAt: serverTimestamp(),
       };
 
-      const customOrderId = generateKajuOrderId();
       await setDoc(doc(db, 'orders', customOrderId), orderPayload);
 
       try {
@@ -255,7 +370,7 @@ export function CheckoutPage({
         const localOrder: Order = {
           id: customOrderId,
           ...orderPayload,
-          createdAt: Date.now(),
+          createdAt: nowMs,
         };
         window.localStorage.setItem(
           localKey,
@@ -284,6 +399,7 @@ export function CheckoutPage({
       setAppliedCoupon(null);
       setCouponInput('');
       setCouponMessage(null);
+      setPhoneNumber('');
       setWhatsappNumber('');
       setHouseStreet('');
       setCity('');
@@ -313,18 +429,32 @@ export function CheckoutPage({
           </div>
           <div>
             <p className="text-xs font-bold uppercase tracking-wider text-[#038D63]">
-              Order Confirmed
+              {placedOrder.paymentMode === 'Pay Online via UPI'
+                ? 'Order Submitted — Awaiting UPI Payment'
+                : 'Order Confirmed'}
             </p>
             <h1 className="text-2xl font-extrabold text-gray-900 mt-1">
               Thank you, {placedOrder.customerName}
             </h1>
             <p className="text-sm text-gray-600 mt-1.5">
-              Your order of{' '}
-              <span className="font-semibold text-gray-900 tabular-nums">
-                {placedOrder.itemCount}{' '}
-                {placedOrder.itemCount === 1 ? 'dress' : 'dresses'}
-              </span>{' '}
-              is being packed with Free Delivery.
+              {placedOrder.paymentMode === 'Pay Online via UPI' ? (
+                <>
+                  A verified UPI payment link / QR will be shared on your
+                  WhatsApp number right away.{' '}
+                  <span className="font-semibold text-gray-900">
+                    After payment, your order will be confirmed.
+                  </span>
+                </>
+              ) : (
+                <>
+                  Your order of{' '}
+                  <span className="font-semibold text-gray-900 tabular-nums">
+                    {placedOrder.itemCount}{' '}
+                    {placedOrder.itemCount === 1 ? 'dress' : 'dresses'}
+                  </span>{' '}
+                  is being packed with Free Delivery.
+                </>
+              )}
             </p>
           </div>
 
@@ -439,26 +569,50 @@ export function CheckoutPage({
           onSubmit={handlePlaceOrder}
           className="lg:col-span-7 bg-white border border-gray-200 rounded-xl p-5 sm:p-6 space-y-4"
         >
-          <h2 className="text-lg font-bold text-gray-900">
-            Delivery Address &amp; Payment
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-lg font-bold text-gray-900">
+              Delivery Address &amp; Payment
+            </h2>
+            <p className="text-[11px] text-gray-500">
+              <span className="text-red-600 font-bold">*</span> Required fields
+            </p>
+          </div>
+
+          <div>
+            <label
+              htmlFor="checkout-cust-name"
+              className="block text-xs font-semibold text-gray-700 mb-1"
+            >
+              Full Name <span className="text-red-600">*</span>
+            </label>
+            <input
+              id="checkout-cust-name"
+              type="text"
+              required
+              value={customerName}
+              onChange={(e) => setCustomerName(e.target.value)}
+              placeholder="Priya Verma"
+              className="w-full px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-300 rounded-md focus:outline-none focus:bg-white focus:border-[#9f2089]"
+            />
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
               <label
-                htmlFor="checkout-cust-name"
+                htmlFor="checkout-cust-phone"
                 className="block text-xs font-semibold text-gray-700 mb-1"
               >
-                Full Name
+                Phone Number <span className="text-red-600">*</span>
               </label>
               <input
-                id="checkout-cust-name"
-                type="text"
+                id="checkout-cust-phone"
+                type="tel"
+                inputMode="numeric"
                 required
-                value={customerName}
-                onChange={(e) => setCustomerName(e.target.value)}
-                placeholder="Priya Verma"
-                className="w-full px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-300 rounded-md focus:outline-none focus:bg-white focus:border-[#9f2089]"
+                value={phoneNumber}
+                onChange={(e) => setPhoneNumber(e.target.value)}
+                placeholder="10-digit mobile number"
+                className="w-full px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-300 rounded-md tabular-nums focus:outline-none focus:bg-white focus:border-[#9f2089]"
               />
             </div>
 
@@ -467,13 +621,21 @@ export function CheckoutPage({
                 htmlFor="checkout-cust-whatsapp"
                 className="block text-xs font-semibold text-gray-700 mb-1"
               >
-                WhatsApp Mobile Number
+                WhatsApp Mobile Number{' '}
+                {paymentMode === 'Pay Online via UPI' ? (
+                  <>
+                    <span className="text-red-600">*</span>{' '}
+                    <span className="text-[#9f2089]">(Required for UPI)</span>
+                  </>
+                ) : (
+                  <span className="text-gray-400 font-normal">(Optional)</span>
+                )}
               </label>
               <input
                 id="checkout-cust-whatsapp"
                 type="tel"
                 inputMode="numeric"
-                required
+                required={paymentMode === 'Pay Online via UPI'}
                 value={whatsappNumber}
                 onChange={(e) => setWhatsappNumber(e.target.value)}
                 placeholder="10-digit WhatsApp number"
@@ -487,7 +649,7 @@ export function CheckoutPage({
               htmlFor="checkout-cust-house"
               className="block text-xs font-semibold text-gray-700 mb-1"
             >
-              House No. / Building / Street
+              House No. / Building / Street <span className="text-red-600">*</span>
             </label>
             <input
               id="checkout-cust-house"
@@ -506,7 +668,7 @@ export function CheckoutPage({
                 htmlFor="checkout-cust-city"
                 className="block text-xs font-semibold text-gray-700 mb-1"
               >
-                City
+                City <span className="text-red-600">*</span>
               </label>
               <input
                 id="checkout-cust-city"
@@ -523,7 +685,7 @@ export function CheckoutPage({
                 htmlFor="checkout-cust-state"
                 className="block text-xs font-semibold text-gray-700 mb-1"
               >
-                State
+                State <span className="text-red-600">*</span>
               </label>
               <input
                 id="checkout-cust-state"
@@ -540,7 +702,7 @@ export function CheckoutPage({
                 htmlFor="checkout-cust-pin"
                 className="block text-xs font-semibold text-gray-700 mb-1"
               >
-                PIN Code
+                PIN Code <span className="text-red-600">*</span>
               </label>
               <input
                 id="checkout-cust-pin"
@@ -585,9 +747,10 @@ export function CheckoutPage({
               })}
             </div>
             {paymentMode === 'Pay Online via UPI' && (
-              <p className="text-xs text-gray-500 mt-2">
+              <p className="text-xs font-medium text-gray-700 bg-[#fdf2fa] border border-[#f2c6ea] rounded-md px-3 py-2 mt-2">
                 A verified UPI payment link / QR will be shared on your WhatsApp
-                number right after placing the order.
+                number right after placing the order. After payment, your order
+                will be confirmed.
               </p>
             )}
           </div>
@@ -741,19 +904,30 @@ export function CheckoutPage({
               )}
             </form>
 
-            {couponMessage && (
-              <p
-                className={`text-xs font-semibold ${
-                  couponMessage.type === 'success'
-                    ? 'text-[#038D63]'
-                    : 'text-red-600'
-                }`}
-              >
-                {couponMessage.text}
+            {couponMessage &&
+              (paymentEligible || couponMessage.type === 'error') && (
+                <p
+                  className={`text-xs font-semibold ${
+                    couponMessage.type === 'success'
+                      ? 'text-[#038D63]'
+                      : 'text-red-600'
+                  }`}
+                >
+                  {couponMessage.text}
+                </p>
+              )}
+
+            {appliedCoupon && !paymentEligible && (
+              <p className="text-xs font-semibold text-red-600">
+                Code {appliedCoupon.code} is valid for{' '}
+                {appliedCoupon.applicablePaymentMode === 'online_only'
+                  ? 'Online Payment (UPI)'
+                  : 'Cash on Delivery'}{' '}
+                orders only. Switch payment method to apply this discount.
               </p>
             )}
 
-            {appliedCoupon && eligibleSubtotal === 0 && (
+            {appliedCoupon && paymentEligible && eligibleSubtotal === 0 && (
               <p className="text-xs text-amber-700">
                 None of the dresses in your cart match &ldquo;
                 {appliedCoupon.applicableCategory}&rdquo;.
