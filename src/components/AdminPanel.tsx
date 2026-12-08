@@ -24,8 +24,10 @@ import {
 import {
   Bell,
   BellRing,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   Download,
   ExternalLink,
   FileText,
@@ -53,6 +55,7 @@ import {
   auth,
   buildFirestoreErrorInfo,
   db,
+  FIREBASE_PROJECT_ID,
   isAdminUser,
   isUnverifiedAdminEmail,
   OperationType,
@@ -133,6 +136,10 @@ export function AdminPanel({
   const [loginPassword, setLoginPassword] = useState('');
   const [loginLoading, setLoginLoading] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
+  const [adminUnauthorizedDomain, setAdminUnauthorizedDomain] = useState<
+    string | null
+  >(null);
+  const [adminCopiedDomain, setAdminCopiedDomain] = useState(false);
   const [resetEmailSent, setResetEmailSent] = useState<string | null>(null);
   const [adminFailedAttempts, setAdminFailedAttempts] = useState(0);
   const [adminLockoutUntil, setAdminLockoutUntil] = useState<number>(0);
@@ -393,6 +400,8 @@ export function AdminPanel({
   const handleInlineLogin = async (e: FormEvent) => {
     e.preventDefault();
     setLoginError(null);
+    setAdminUnauthorizedDomain(null);
+    setAdminCopiedDomain(false);
     setResetEmailSent(null);
 
     if (adminLockoutUntil > Date.now()) {
@@ -426,8 +435,20 @@ export function AdminPanel({
           'Too many failed administrator login attempts. Locked for 30 seconds.'
         );
       } else {
+        const code =
+          err && typeof err === 'object' && 'code' in err
+            ? String((err as { code?: unknown }).code)
+            : '';
         const msg = err instanceof Error ? err.message : 'Sign-in failed.';
-        setLoginError(msg.replace('Firebase: ', ''));
+        if (
+          code === 'auth/invalid-credential' ||
+          code === 'auth/wrong-password' ||
+          msg.includes('invalid-credential')
+        ) {
+          setLoginError('Incorrect administrator email or password.');
+        } else {
+          setLoginError(msg.replace('Firebase: ', ''));
+        }
       }
     } finally {
       setLoginLoading(false);
@@ -436,6 +457,8 @@ export function AdminPanel({
 
   const handleAdminGoogleSignIn = async () => {
     setLoginError(null);
+    setAdminUnauthorizedDomain(null);
+    setAdminCopiedDomain(false);
     setResetEmailSent(null);
     setLoginLoading(true);
     try {
@@ -445,10 +468,42 @@ export function AdminPanel({
       setAdminFailedAttempts(0);
       setAdminLockoutUntil(0);
     } catch (err: unknown) {
+      const code =
+        err && typeof err === 'object' && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
       const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
-      setLoginError(msg.replace('Firebase: ', ''));
+      if (
+        code === 'auth/unauthorized-domain' ||
+        msg.includes('unauthorized-domain')
+      ) {
+        setAdminUnauthorizedDomain(
+          window.location.hostname || window.location.host
+        );
+        setLoginError(
+          'Google Sign-In is not yet authorized on this domain. Sign in with Administrator Email & Password above, or add this domain in Firebase Console.'
+        );
+      } else if (
+        code === 'auth/popup-closed-by-user' ||
+        msg.includes('popup-closed-by-user')
+      ) {
+        setLoginError('Google sign-in popup was closed before finishing.');
+      } else {
+        setLoginError(msg.replace('Firebase: ', ''));
+      }
     } finally {
       setLoginLoading(false);
+    }
+  };
+
+  const handleCopyAdminDomain = async () => {
+    if (!adminUnauthorizedDomain) return;
+    try {
+      await navigator.clipboard.writeText(adminUnauthorizedDomain);
+      setAdminCopiedDomain(true);
+      window.setTimeout(() => setAdminCopiedDomain(false), 2500);
+    } catch {
+      // Clipboard API unavailable
     }
   };
 
@@ -1609,9 +1664,47 @@ export function AdminPanel({
             </div>
 
             {loginError && (
-              <p className="text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-md px-3 py-2">
-                {loginError}
-              </p>
+              <div
+                role="alert"
+                className="text-xs text-red-800 bg-red-50 border border-red-200 rounded-md px-3 py-2.5 space-y-2"
+              >
+                <p className="font-semibold leading-relaxed">{loginError}</p>
+                {adminUnauthorizedDomain && (
+                  <div className="bg-white border border-red-200 rounded p-2.5 space-y-2 text-[11px] text-gray-700">
+                    <div className="flex items-center gap-1.5">
+                      <code className="flex-1 min-w-0 truncate bg-gray-100 border border-gray-200 rounded px-2 py-1 text-[10.5px] font-mono text-gray-900 select-all">
+                        {adminUnauthorizedDomain}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={handleCopyAdminDomain}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-gray-800 bg-gray-100 hover:bg-gray-200 border border-gray-300 rounded shrink-0 cursor-pointer"
+                      >
+                        {adminCopiedDomain ? (
+                          <>
+                            <Check className="w-3 h-3 text-[#038D63]" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <a
+                      href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/settings`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-semibold text-[#9f2089] hover:underline"
+                    >
+                      <span>Open Firebase Authorized Domains</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                )}
+              </div>
             )}
 
             {resetEmailSent && (

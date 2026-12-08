@@ -67,6 +67,7 @@ export function AuthModal({
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showEmailFallbackAction, setShowEmailFallbackAction] = useState(false);
   const [resetMessage, setResetMessage] = useState<string | null>(null);
 
   const [isEditingName, setIsEditingName] = useState(false);
@@ -113,6 +114,7 @@ export function AuthModal({
     if (!isOpen) {
       setMode(initialMode);
       setError(null);
+      setShowEmailFallbackAction(false);
       setResetMessage(null);
       setIsEditingName(false);
       setNameError(null);
@@ -177,19 +179,19 @@ export function AuthModal({
       return 'Google sign-in popup was cancelled. Please try again.';
     }
     if (code === 'auth/popup-blocked' || msg.includes('popup-blocked')) {
-      return 'Popup was blocked by your browser. Please allow popups for this site or sign up with Email & Password below.';
+      return 'Popup was blocked by your browser. Please allow popups for this site or sign in with Email & Password above.';
     }
     if (
       code === 'auth/unauthorized-domain' ||
       msg.includes('unauthorized-domain')
     ) {
-      return `Google Sign-In is not yet authorized for "${window.location.hostname}". Add it in Firebase Console → Authentication → Authorized domains, or sign up with Email & Password below.`;
+      return 'Google Sign-In is temporarily unavailable on this preview link. Please sign in or create an account with Email & Password above.';
     }
     if (
       code === 'auth/operation-not-allowed' ||
       msg.includes('operation-not-allowed')
     ) {
-      return 'Google Sign-In is not enabled in Firebase Authentication. Please sign up with Email & Password below.';
+      return 'Google Sign-In is not enabled yet. Please sign in or create an account with Email & Password above.';
     }
     if (
       code === 'auth/account-exists-with-different-credential' ||
@@ -211,6 +213,7 @@ export function AuthModal({
 
   const handleGoogleSignIn = async () => {
     setError(null);
+    setShowEmailFallbackAction(false);
     setResetMessage(null);
     setAccountNotice(null);
     setGoogleLoading(true);
@@ -250,6 +253,7 @@ export function AuthModal({
         err && typeof err === 'object' && 'code' in err
           ? String((err as { code?: unknown }).code)
           : '';
+      const msg = err instanceof Error ? err.message : '';
       const isTopFrame = (() => {
         try {
           return window.self === window.top;
@@ -258,6 +262,12 @@ export function AuthModal({
         }
       })();
       if (
+        code === 'auth/unauthorized-domain' ||
+        msg.includes('unauthorized-domain')
+      ) {
+        setShowEmailFallbackAction(true);
+        setError(formatAuthError(err));
+      } else if (
         isTopFrame &&
         (code === 'auth/popup-blocked' ||
           code === 'auth/operation-not-supported-in-this-environment')
@@ -303,6 +313,7 @@ export function AuthModal({
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    setShowEmailFallbackAction(false);
     setResetMessage(null);
     setAccountNotice(null);
 
@@ -388,8 +399,20 @@ export function AuthModal({
   const switchMode = (nextMode: AuthFormMode) => {
     setMode(nextMode);
     setError(null);
+    setShowEmailFallbackAction(false);
     setResetMessage(null);
     setAccountNotice(null);
+  };
+
+  const handleUseEmailFallback = () => {
+    if (mode === 'login') {
+      setMode('signup');
+    }
+    setError(null);
+    setShowEmailFallbackAction(false);
+    window.requestAnimationFrame(() => {
+      document.getElementById('auth-email')?.focus();
+    });
   };
 
   const handleSignOut = async () => {
@@ -748,12 +771,25 @@ export function AuthModal({
                 )}
 
                 {error && (
-                  <p
+                  <div
                     role="alert"
-                    className="text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md px-3 py-2.5"
+                    className="text-xs text-red-800 bg-red-50 border border-red-200 rounded-md px-3 py-2.5 space-y-2"
                   >
-                    {error}
-                  </p>
+                    <p className="font-medium leading-relaxed">{error}</p>
+                    {showEmailFallbackAction && (
+                      <div className="pt-1 border-t border-red-200/80">
+                        <button
+                          type="button"
+                          onClick={handleUseEmailFallback}
+                          className="inline-flex items-center px-2.5 py-1 text-[11px] font-bold text-[#9f2089] bg-white border border-[#e7b5df] hover:bg-[#fdf2fa] rounded transition-colors cursor-pointer"
+                        >
+                          {mode === 'login'
+                            ? 'Create Account with Email'
+                            : 'Enter Email & Password above'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 {resetMessage && (

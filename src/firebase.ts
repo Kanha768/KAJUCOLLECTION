@@ -3,11 +3,12 @@ import { getAuth, User } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 
 export const ADMIN_EMAIL = 'kajucollection0@gmail.com';
+export const FIREBASE_PROJECT_ID = 'kaju-collection-be1ca';
 
 const firebaseConfig = {
   apiKey: "AIzaSyDbOgffg0P0BCaGo1vZlOgH7wOGqVZi2MY",
   authDomain: "kaju-collection-be1ca.firebaseapp.com",
-  projectId: "kaju-collection-be1ca",
+  projectId: FIREBASE_PROJECT_ID,
   storageBucket: "kaju-collection-be1ca.firebasestorage.app",
   messagingSenderId: "214733556101",
   appId: "1:214733556101:web:7eb7580fcfd50617d01cec",
