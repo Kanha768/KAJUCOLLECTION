@@ -230,7 +230,14 @@ export function AdminPanel({
   const [stockPromptProductId, setStockPromptProductId] = useState<
     string | null
   >(null);
-  const [stockPromptQty, setStockPromptQty] = useState('');
+  const [stockPromptSizeQtys, setStockPromptSizeQtys] = useState<
+    Record<DressSize, string>
+  >({
+    S: '',
+    M: '',
+    L: '',
+    XL: '',
+  });
   const [stockPromptError, setStockPromptError] = useState<string | null>(null);
   const [updatingStockProductId, setUpdatingStockProductId] = useState<
     string | null
@@ -1123,7 +1130,7 @@ export function AdminPanel({
     setUpdatingStockProductId(product.id);
     if (stockPromptProductId === product.id) {
       setStockPromptProductId(null);
-      setStockPromptQty('');
+      setStockPromptSizeQtys({ S: '', M: '', L: '', XL: '' });
       setStockPromptError(null);
     }
     try {
@@ -1152,47 +1159,65 @@ export function AdminPanel({
 
   const handleOpenInStockPrompt = (product: Product) => {
     setStockPromptProductId(product.id);
-    setStockPromptQty(
-      typeof product.stockQuantity === 'number' && product.stockQuantity > 0
-        ? String(product.stockQuantity)
-        : ''
-    );
+    const nextMap: Record<DressSize, string> = { S: '', M: '', L: '', XL: '' };
+    const sizes = getProductSizes(product);
+    if (product.sizeQuantities) {
+      for (const s of sizes) {
+        const val = product.sizeQuantities[s];
+        if (typeof val === 'number' && val > 0) {
+          nextMap[s] = String(Math.floor(val));
+        }
+      }
+    } else if (
+      typeof product.stockQuantity === 'number' &&
+      product.stockQuantity > 0
+    ) {
+      const total = Math.floor(product.stockQuantity);
+      const base = Math.floor(total / Math.max(1, sizes.length));
+      const rem = total % Math.max(1, sizes.length);
+      sizes.forEach((s, idx) => {
+        const portion = base + (idx < rem ? 1 : 0);
+        if (portion > 0) nextMap[s] = String(portion);
+      });
+    }
+    setStockPromptSizeQtys(nextMap);
     setStockPromptError(null);
   };
 
   const handleConfirmInStockQuantity = async (product: Product) => {
-    const qty = Math.floor(Number(stockPromptQty));
-    if (!stockPromptQty.trim() || !Number.isFinite(qty) || qty < 1) {
-      setStockPromptError('Please enter a valid quantity (1 or more).');
-      return;
+    const sizes = getProductSizes(product);
+    const nextSizeQuantities: Record<DressSize, number> = {
+      S: 0,
+      M: 0,
+      L: 0,
+      XL: 0,
+    };
+    for (const s of sizes) {
+      const raw = stockPromptSizeQtys[s].trim();
+      const parsed = Math.floor(Number(raw));
+      if (!raw || !Number.isFinite(parsed) || parsed < 1 || parsed > 100000) {
+        setStockPromptError(
+          `Please enter a valid quantity (1 or more) for size ${s}.`
+        );
+        return;
+      }
+      nextSizeQuantities[s] = parsed;
     }
 
+    const totalQty = sizes.reduce((sum, s) => sum + nextSizeQuantities[s], 0);
     setUpdatingStockProductId(product.id);
     setStockPromptError(null);
     try {
-      const sizes = getProductSizes(product);
-      const nextSizeQuantities: Record<DressSize, number> = {
-        S: 0,
-        M: 0,
-        L: 0,
-        XL: 0,
-      };
-      const base = Math.floor(qty / Math.max(1, sizes.length));
-      const rem = qty % Math.max(1, sizes.length);
-      sizes.forEach((s, idx) => {
-        nextSizeQuantities[s] = base + (idx < rem ? 1 : 0);
-      });
-
       await updateDoc(doc(db, 'products', product.id), {
         inStock: true,
-        stockQuantity: qty,
+        stockQuantity: totalQty,
         sizeQuantities: nextSizeQuantities,
       });
       setStockPromptProductId(null);
-      setStockPromptQty('');
+      setStockPromptSizeQtys({ S: '', M: '', L: '', XL: '' });
       showFeedback(
         'success',
-        `"${product.title}" moved to In Stock with ${qty} unit(s).`
+        `"${product.title}" moved to In Stock with ${totalQty} unit(s).`
       );
     } catch (err) {
       console.error(
@@ -2847,10 +2872,10 @@ export function AdminPanel({
             </div>
 
             {/* Mandatory Dress Sizes (S, M, L, XL) with Quantity Box Below Each */}
-            <div className="space-y-2">
+            <div className="space-y-2.5 bg-[#F8F8FA] border border-gray-200 rounded-lg p-3.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="block text-xs font-semibold text-gray-700">
-                  Sizes &amp; Quantity (S, M, L, XL){' '}
+                <span className="block text-xs font-semibold text-gray-800">
+                  Sizes &amp; Stock Quantity (S, M, L, XL){' '}
                   <span className="text-red-500">*</span>
                 </span>
                 <button
@@ -2882,9 +2907,9 @@ export function AdminPanel({
                       <div>
                         <label
                           htmlFor={`prod-size-qty-${size}`}
-                          className="block text-[10px] font-semibold text-gray-600 text-center mb-0.5"
+                          className="block text-[10px] font-bold text-gray-700 text-center mb-0.5"
                         >
-                          Qty{' '}
+                          {size} Qty{' '}
                           {qtyActive && <span className="text-red-500">*</span>}
                         </label>
                         <input
@@ -2901,10 +2926,10 @@ export function AdminPanel({
                               [size]: e.target.value,
                             }))
                           }
-                          placeholder={qtyActive ? 'Qty' : '—'}
-                          className={`w-full px-2 py-1.5 text-xs text-center font-semibold rounded-md border tabular-nums focus:outline-none ${
+                          placeholder={qtyActive ? 'Qty *' : '—'}
+                          className={`w-full px-2 py-2 text-xs text-center font-bold rounded-md border tabular-nums focus:outline-none ${
                             qtyActive
-                              ? 'bg-gray-50 border-gray-300 text-gray-900 focus:bg-white focus:border-[#9f2089]'
+                              ? 'bg-white border-gray-300 text-gray-900 focus:border-[#9f2089]'
                               : 'bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed'
                           }`}
                         />
@@ -2918,8 +2943,8 @@ export function AdminPanel({
                   Select at least 1 size (S, M, L, or XL) and fill its quantity.
                 </p>
               ) : (
-                <p className="text-[11px] text-gray-500">
-                  Fill mandatory stock quantity directly below each selected size.
+                <p className="text-[11px] text-gray-600">
+                  Enter mandatory stock quantity in the box below each selected size.
                 </p>
               )}
             </div>
@@ -3263,57 +3288,64 @@ export function AdminPanel({
                       </div>
 
                       {isPromptOpen && (
-                        <div className="bg-[#F8F8FA] border border-[#f2c6ea] rounded-lg p-3.5 space-y-2.5">
-                          <label
-                            htmlFor={`restock-qty-${p.id}`}
-                            className="block text-xs font-bold text-gray-800"
-                          >
-                            How much quantity do you have for &ldquo;{p.title}
-                            &rdquo;?
-                          </label>
-                          <div className="flex flex-col sm:flex-row gap-2">
-                            <input
-                              id={`restock-qty-${p.id}`}
-                              type="number"
-                              min={1}
-                              autoFocus
-                              value={stockPromptQty}
-                              onChange={(e) => {
-                                setStockPromptQty(e.target.value);
-                                if (stockPromptError) {
-                                  setStockPromptError(null);
-                                }
+                        <div className="bg-[#F8F8FA] border border-[#f2c6ea] rounded-lg p-3.5 space-y-3">
+                          <p className="block text-xs font-bold text-gray-800">
+                            Enter stock quantity per size for &ldquo;{p.title}
+                            &rdquo; <span className="text-red-500">*</span>
+                          </p>
+                          <div className="grid grid-cols-4 gap-2">
+                            {getProductSizes(p).map((s) => (
+                              <div key={s} className="flex flex-col gap-1">
+                                <span className="h-8 flex items-center justify-center text-xs font-bold rounded-md bg-[#fdf2fa] border border-[#9f2089] text-[#9f2089]">
+                                  {s}
+                                </span>
+                                <input
+                                  id={`restock-qty-${p.id}-${s}`}
+                                  type="number"
+                                  min={1}
+                                  max={100000}
+                                  required
+                                  value={stockPromptSizeQtys[s]}
+                                  onChange={(e) => {
+                                    setStockPromptSizeQtys((prev) => ({
+                                      ...prev,
+                                      [s]: e.target.value,
+                                    }));
+                                    if (stockPromptError) {
+                                      setStockPromptError(null);
+                                    }
+                                  }}
+                                  placeholder="Qty *"
+                                  className="w-full px-2 py-1.5 text-xs text-center font-bold bg-white border border-gray-300 rounded-md tabular-nums focus:outline-none focus:border-[#9f2089]"
+                                />
+                              </div>
+                            ))}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={isUpdatingStock}
+                              onClick={() => handleConfirmInStockQuantity(p)}
+                              className="px-4 py-2 min-h-[36px] text-xs font-bold text-white bg-[#038D63] hover:bg-[#027350] disabled:opacity-60 rounded-md whitespace-nowrap cursor-pointer"
+                            >
+                              {isUpdatingStock ? 'Saving...' : 'Move to In Stock'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setStockPromptProductId(null);
+                                setStockPromptSizeQtys({
+                                  S: '',
+                                  M: '',
+                                  L: '',
+                                  XL: '',
+                                });
+                                setStockPromptError(null);
                               }}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  handleConfirmInStockQuantity(p);
-                                }
-                              }}
-                              placeholder="Enter quantity (e.g., 15)"
-                              className="flex-1 min-w-0 px-3 py-2 text-xs sm:text-sm bg-white border border-gray-300 rounded-md tabular-nums focus:outline-none focus:border-[#9f2089]"
-                            />
-                            <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                disabled={isUpdatingStock}
-                                onClick={() => handleConfirmInStockQuantity(p)}
-                                className="px-4 py-2 min-h-[36px] text-xs font-bold text-white bg-[#038D63] hover:bg-[#027350] disabled:opacity-60 rounded-md whitespace-nowrap cursor-pointer"
-                              >
-                                {isUpdatingStock ? 'Saving...' : 'Move to In Stock'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setStockPromptProductId(null);
-                                  setStockPromptQty('');
-                                  setStockPromptError(null);
-                                }}
-                                className="px-3 py-2 min-h-[36px] text-xs font-semibold text-gray-700 bg-white border border-gray-300 hover:bg-gray-50 rounded-md cursor-pointer"
-                              >
-                                Cancel
-                              </button>
-                            </div>
+                              className="px-3 py-2 min-h-[36px] text-xs font-semibold text-gray-700 bg-white border border-gray-300 hover:bg-gray-50 rounded-md cursor-pointer"
+                            >
+                              Cancel
+                            </button>
                           </div>
                           {stockPromptError && (
                             <p className="text-xs font-semibold text-red-600">
