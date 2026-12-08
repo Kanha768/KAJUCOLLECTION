@@ -212,11 +212,18 @@ export function AdminPanel({
   const [uploadingImages, setUploadingImages] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [prodSizes, setProdSizes] = useState<DressSize[]>([...DRESS_SIZES]);
+  const [prodSizeQuantities, setProdSizeQuantities] = useState<
+    Record<DressSize, string>
+  >({
+    S: '',
+    M: '',
+    L: '',
+    XL: '',
+  });
   const [prodFabric, setProdFabric] = useState('');
   const [prodAboutItem, setProdAboutItem] = useState('');
   const [prodDescription, setProdDescription] = useState('');
   const [prodInStock, setProdInStock] = useState(true);
-  const [prodStockQuantity, setProdStockQuantity] = useState('10');
   const [savingProduct, setSavingProduct] = useState(false);
 
   // Catalog quick stock toggle & restock quantity prompt
@@ -794,6 +801,13 @@ export function AdminPanel({
     }
   };
 
+  const computedTotalStock = prodInStock
+    ? prodSizes.reduce((sum, size) => {
+        const val = Math.floor(Number(prodSizeQuantities[size]));
+        return Number.isFinite(val) && val > 0 ? sum + val : sum;
+      }, 0)
+    : 0;
+
   const resetProductForm = () => {
     setEditingProductId(null);
     setProdTitle('');
@@ -803,16 +817,17 @@ export function AdminPanel({
     setProdImageUrl('');
     setProdImages([]);
     setProdSizes([...DRESS_SIZES]);
+    setProdSizeQuantities({ S: '', M: '', L: '', XL: '' });
     setProdFabric('');
     setProdAboutItem('');
     setProdDescription('');
     setProdInStock(true);
-    setProdStockQuantity('10');
     setProdCategory(categories[0]?.name || '');
   };
 
   const handleStartEditProduct = (product: Product) => {
     const outOfStock = isProductOutOfStock(product);
+    const sizes = getProductSizes(product);
     setEditingProductId(product.id);
     setProdCategory(product.category);
     setProdTitle(product.title);
@@ -822,18 +837,40 @@ export function AdminPanel({
     const existingImages = getProductImages(product);
     setProdImages(existingImages);
     setProdImageUrl('');
-    setProdSizes(getProductSizes(product));
+    setProdSizes(sizes);
+
+    const nextQuantities: Record<DressSize, string> = {
+      S: '',
+      M: '',
+      L: '',
+      XL: '',
+    };
+    if (!outOfStock) {
+      if (product.sizeQuantities) {
+        for (const s of sizes) {
+          const val = product.sizeQuantities[s];
+          if (typeof val === 'number' && val > 0) {
+            nextQuantities[s] = String(Math.floor(val));
+          }
+        }
+      } else {
+        const total =
+          typeof product.stockQuantity === 'number' && product.stockQuantity > 0
+            ? Math.floor(product.stockQuantity)
+            : 10;
+        const base = Math.floor(total / Math.max(1, sizes.length));
+        const rem = total % Math.max(1, sizes.length);
+        sizes.forEach((s, idx) => {
+          const portion = base + (idx < rem ? 1 : 0);
+          nextQuantities[s] = portion > 0 ? String(portion) : '1';
+        });
+      }
+    }
+    setProdSizeQuantities(nextQuantities);
     setProdFabric(product.fabric || '');
     setProdAboutItem(product.aboutItem || '');
     setProdDescription(product.description || '');
     setProdInStock(!outOfStock);
-    setProdStockQuantity(
-      outOfStock
-        ? '0'
-        : typeof product.stockQuantity === 'number'
-          ? String(product.stockQuantity)
-          : '10'
-    );
     setAdminSection('edit_store');
     setActiveTab('products');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -999,19 +1036,38 @@ export function AdminPanel({
       return;
     }
 
-    const parsedStockQty = Math.floor(Number(prodStockQuantity));
-    if (
-      prodInStock &&
-      (!prodStockQuantity.trim() ||
-        !Number.isFinite(parsedStockQty) ||
-        parsedStockQty < 1)
-    ) {
-      showFeedback(
-        'error',
-        'Please enter a stock quantity of 1 or more when product is In Stock.'
-      );
-      return;
+    const finalSizeQuantities: Record<DressSize, number> = {
+      S: 0,
+      M: 0,
+      L: 0,
+      XL: 0,
+    };
+
+    if (prodInStock) {
+      for (const size of orderedSizes) {
+        const rawQty = prodSizeQuantities[size].trim();
+        const parsedQty = Math.floor(Number(rawQty));
+        if (
+          !rawQty ||
+          !Number.isFinite(parsedQty) ||
+          parsedQty < 1 ||
+          parsedQty > 100000
+        ) {
+          showFeedback(
+            'error',
+            `Please enter a mandatory valid quantity (1 or more) for size ${size}.`
+          );
+          document.getElementById(`prod-size-qty-${size}`)?.focus();
+          return;
+        }
+        finalSizeQuantities[size] = parsedQty;
+      }
     }
+
+    const totalStockQuantity = orderedSizes.reduce(
+      (sum, size) => sum + finalSizeQuantities[size],
+      0
+    );
 
     setSavingProduct(true);
     try {
@@ -1024,11 +1080,12 @@ export function AdminPanel({
         imageUrl: finalImages[0],
         imageUrls: finalImages,
         sizes: orderedSizes,
+        sizeQuantities: finalSizeQuantities,
         fabric,
         aboutItem,
         description,
-        inStock: prodInStock,
-        stockQuantity: prodInStock ? parsedStockQty : 0,
+        inStock: prodInStock && totalStockQuantity > 0,
+        stockQuantity: prodInStock ? totalStockQuantity : 0,
       };
 
       if (editingProductId) {
@@ -1073,6 +1130,7 @@ export function AdminPanel({
       await updateDoc(doc(db, 'products', product.id), {
         inStock: false,
         stockQuantity: 0,
+        sizeQuantities: { S: 0, M: 0, L: 0, XL: 0 },
       });
       showFeedback('success', `"${product.title}" marked Out of Stock.`);
     } catch (err) {
@@ -1112,9 +1170,23 @@ export function AdminPanel({
     setUpdatingStockProductId(product.id);
     setStockPromptError(null);
     try {
+      const sizes = getProductSizes(product);
+      const nextSizeQuantities: Record<DressSize, number> = {
+        S: 0,
+        M: 0,
+        L: 0,
+        XL: 0,
+      };
+      const base = Math.floor(qty / Math.max(1, sizes.length));
+      const rem = qty % Math.max(1, sizes.length);
+      sizes.forEach((s, idx) => {
+        nextSizeQuantities[s] = base + (idx < rem ? 1 : 0);
+      });
+
       await updateDoc(doc(db, 'products', product.id), {
         inStock: true,
         stockQuantity: qty,
+        sizeQuantities: nextSizeQuantities,
       });
       setStockPromptProductId(null);
       setStockPromptQty('');
@@ -1296,14 +1368,22 @@ export function AdminPanel({
         existingOrder &&
         existingOrder.status === 'Pending'
       ) {
-        const qtyByProductId = new Map<string, number>();
+        const qtyByProductId = new Map<
+          string,
+          { total: number; bySize: Partial<Record<DressSize, number>> }
+        >();
         for (const item of existingOrder.items) {
           if (!item.productId) continue;
           const itemQty = Math.max(1, Math.floor(Number(item.quantity) || 1));
-          qtyByProductId.set(
-            item.productId,
-            (qtyByProductId.get(item.productId) || 0) + itemQty
-          );
+          const entry = qtyByProductId.get(item.productId) || {
+            total: 0,
+            bySize: {},
+          };
+          entry.total += itemQty;
+          if (DRESS_SIZES.includes(item.size)) {
+            entry.bySize[item.size] = (entry.bySize[item.size] || 0) + itemQty;
+          }
+          qtyByProductId.set(item.productId, entry);
         }
 
         const orderRef = doc(db, 'orders', orderId);
@@ -1312,13 +1392,19 @@ export function AdminPanel({
           const productReads: {
             ref: ReturnType<typeof doc>;
             orderedQty: number;
+            orderedBySize: Partial<Record<DressSize, number>>;
             snap: Awaited<ReturnType<typeof tx.get>>;
           }[] = [];
 
-          for (const [productId, orderedQty] of qtyByProductId.entries()) {
+          for (const [productId, orderedInfo] of qtyByProductId.entries()) {
             const prodRef = doc(db, 'products', productId);
             const prodSnap = await tx.get(prodRef);
-            productReads.push({ ref: prodRef, orderedQty, snap: prodSnap });
+            productReads.push({
+              ref: prodRef,
+              orderedQty: orderedInfo.total,
+              orderedBySize: orderedInfo.bySize,
+              snap: prodSnap,
+            });
           }
 
           const currentOrderStatus = orderSnap.exists()
@@ -1331,7 +1417,40 @@ export function AdminPanel({
             for (const entry of productReads) {
               if (!entry.snap.exists()) continue;
               const pdata = entry.snap.data() as Record<string, unknown>;
-              if (typeof pdata?.stockQuantity === 'number') {
+              const rawSizeMap = pdata?.sizeQuantities as
+                | Record<string, unknown>
+                | undefined;
+
+              if (rawSizeMap && typeof rawSizeMap === 'object') {
+                const nextSizeQuantities: Record<DressSize, number> = {
+                  S: Math.max(0, Math.floor(Number(rawSizeMap.S) || 0)),
+                  M: Math.max(0, Math.floor(Number(rawSizeMap.M) || 0)),
+                  L: Math.max(0, Math.floor(Number(rawSizeMap.L) || 0)),
+                  XL: Math.max(0, Math.floor(Number(rawSizeMap.XL) || 0)),
+                };
+                for (const sz of DRESS_SIZES) {
+                  const orderedForSize = entry.orderedBySize[sz] || 0;
+                  if (orderedForSize > 0) {
+                    nextSizeQuantities[sz] = Math.max(
+                      0,
+                      nextSizeQuantities[sz] - orderedForSize
+                    );
+                  }
+                }
+                const nextQty = DRESS_SIZES.reduce(
+                  (sum, sz) => sum + nextSizeQuantities[sz],
+                  0
+                );
+                tx.update(entry.ref, {
+                  sizeQuantities: nextSizeQuantities,
+                  stockQuantity: nextQty,
+                  inStock: nextQty > 0,
+                });
+                deductedCount += 1;
+                if (nextQty === 0) {
+                  becameOutOfStockCount += 1;
+                }
+              } else if (typeof pdata?.stockQuantity === 'number') {
                 const currentQty = Math.max(
                   0,
                   Math.floor(pdata.stockQuantity)
@@ -1562,6 +1681,7 @@ export function AdminPanel({
         for (const p of starterProducts) {
           await addDoc(collection(db, 'products'), {
             ...p,
+            sizeQuantities: { S: 4, M: 4, L: 4, XL: 3 },
             inStock: true,
             stockQuantity: 15,
             createdAt: serverTimestamp(),
@@ -2726,11 +2846,12 @@ export function AdminPanel({
               />
             </div>
 
-            {/* Mandatory Dress Sizes (S, M, L, XL) */}
-            <div className="space-y-1.5">
+            {/* Mandatory Dress Sizes (S, M, L, XL) with Quantity Box Below Each */}
+            <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="block text-xs font-semibold text-gray-700">
-                  Sizes (S, M, L, XL) <span className="text-red-500">*</span>
+                  Sizes &amp; Quantity (S, M, L, XL){' '}
+                  <span className="text-red-500">*</span>
                 </span>
                 <button
                   type="button"
@@ -2743,26 +2864,62 @@ export function AdminPanel({
               <div className="grid grid-cols-4 gap-2">
                 {DRESS_SIZES.map((size) => {
                   const selected = prodSizes.includes(size);
+                  const qtyActive = selected && prodInStock;
                   return (
-                    <button
-                      key={size}
-                      type="button"
-                      onClick={() => handleToggleProductSize(size)}
-                      aria-pressed={selected}
-                      className={`h-10 text-xs font-bold rounded-md border transition-colors cursor-pointer ${
-                        selected
-                          ? 'bg-[#fdf2fa] border-[#9f2089] text-[#9f2089]'
-                          : 'bg-white border-gray-300 text-gray-600 hover:border-gray-400'
-                      }`}
-                    >
-                      {size}
-                    </button>
+                    <div key={size} className="flex flex-col gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleProductSize(size)}
+                        aria-pressed={selected}
+                        className={`h-10 text-xs font-bold rounded-md border transition-colors cursor-pointer ${
+                          selected
+                            ? 'bg-[#fdf2fa] border-[#9f2089] text-[#9f2089]'
+                            : 'bg-white border-gray-300 text-gray-600 hover:border-gray-400'
+                        }`}
+                      >
+                        {size}
+                      </button>
+                      <div>
+                        <label
+                          htmlFor={`prod-size-qty-${size}`}
+                          className="block text-[10px] font-semibold text-gray-600 text-center mb-0.5"
+                        >
+                          Qty{' '}
+                          {qtyActive && <span className="text-red-500">*</span>}
+                        </label>
+                        <input
+                          id={`prod-size-qty-${size}`}
+                          type="number"
+                          min={qtyActive ? 1 : 0}
+                          max={100000}
+                          required={qtyActive}
+                          disabled={!qtyActive}
+                          value={qtyActive ? prodSizeQuantities[size] : ''}
+                          onChange={(e) =>
+                            setProdSizeQuantities((prev) => ({
+                              ...prev,
+                              [size]: e.target.value,
+                            }))
+                          }
+                          placeholder={qtyActive ? 'Qty' : '—'}
+                          className={`w-full px-2 py-1.5 text-xs text-center font-semibold rounded-md border tabular-nums focus:outline-none ${
+                            qtyActive
+                              ? 'bg-gray-50 border-gray-300 text-gray-900 focus:bg-white focus:border-[#9f2089]'
+                              : 'bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed'
+                          }`}
+                        />
+                      </div>
+                    </div>
                   );
                 })}
               </div>
-              {prodSizes.length === 0 && (
+              {prodSizes.length === 0 ? (
                 <p className="text-[11px] font-semibold text-red-600">
-                  Select at least 1 size (S, M, L, or XL).
+                  Select at least 1 size (S, M, L, or XL) and fill its quantity.
+                </p>
+              ) : (
+                <p className="text-[11px] text-gray-500">
+                  Fill mandatory stock quantity directly below each selected size.
                 </p>
               )}
             </div>
@@ -2927,8 +3084,8 @@ export function AdminPanel({
               />
             </div>
 
-            {/* Stock Status & Quantity */}
-            <div className="bg-[#F8F8FA] border border-gray-200 rounded-lg p-3.5 space-y-3">
+            {/* Stock Availability & Auto-Calculated Total Quantity */}
+            <div className="bg-[#F8F8FA] border border-gray-200 rounded-lg p-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-gray-700">
                   Stock Availability <span className="text-red-500">*</span>
@@ -2936,12 +3093,7 @@ export function AdminPanel({
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => {
-                      setProdInStock(true);
-                      if (!prodStockQuantity || Number(prodStockQuantity) < 1) {
-                        setProdStockQuantity('');
-                      }
-                    }}
+                    onClick={() => setProdInStock(true)}
                     className={`px-3 py-1 text-xs font-bold rounded-md border transition-colors cursor-pointer ${
                       prodInStock
                         ? 'bg-emerald-50 border-emerald-400 text-[#038D63]'
@@ -2952,10 +3104,7 @@ export function AdminPanel({
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      setProdInStock(false);
-                      setProdStockQuantity('0');
-                    }}
+                    onClick={() => setProdInStock(false)}
                     className={`px-3 py-1 text-xs font-bold rounded-md border transition-colors cursor-pointer ${
                       !prodInStock
                         ? 'bg-red-50 border-red-400 text-red-700'
@@ -2968,23 +3117,13 @@ export function AdminPanel({
               </div>
 
               {prodInStock ? (
-                <div>
-                  <label
-                    htmlFor="prod-stock-qty"
-                    className="block text-xs font-semibold text-gray-700 mb-1"
-                  >
-                    How much quantity do you have?
-                  </label>
-                  <input
-                    id="prod-stock-qty"
-                    type="number"
-                    min={1}
-                    required
-                    value={prodStockQuantity}
-                    onChange={(e) => setProdStockQuantity(e.target.value)}
-                    placeholder="Enter available quantity (e.g., 10)"
-                    className="w-full px-3.5 py-2 text-sm bg-white border border-gray-300 rounded-md tabular-nums focus:outline-none focus:border-[#9f2089]"
-                  />
+                <div className="flex items-center justify-between gap-2 text-xs bg-white border border-gray-200 rounded-md px-3 py-2">
+                  <span className="font-medium text-gray-600">
+                    Total Stock (from S / M / L / XL):
+                  </span>
+                  <span className="font-extrabold text-[#038D63] tabular-nums">
+                    {computedTotalStock} units
+                  </span>
                 </div>
               ) : (
                 <p className="text-xs font-semibold text-red-700">
@@ -3041,7 +3180,14 @@ export function AdminPanel({
                             <p className="text-xs font-medium text-gray-500">
                               {p.category} · {Number(p.rating).toFixed(1)} ★
                               {p.fabric ? ` · ${p.fabric}` : ''} · Sizes:{' '}
-                              {getProductSizes(p).join(', ')}
+                              {p.sizeQuantities
+                                ? getProductSizes(p)
+                                    .map(
+                                      (s) =>
+                                        `${s}:${p.sizeQuantities?.[s] ?? 0}`
+                                    )
+                                    .join(', ')
+                                : getProductSizes(p).join(', ')}
                             </p>
                             <p className="text-sm font-semibold text-gray-900 truncate">
                               {p.title}

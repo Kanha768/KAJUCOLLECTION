@@ -38,6 +38,7 @@
         "imageUrl": { "type": "string", "minLength": 1, "maxLength": 500000 },
         "imageUrls": { "type": "array" },
         "sizes": { "type": "array" },
+        "sizeQuantities": { "type": "object" },
         "fabric": { "type": "string", "maxLength": 160 },
         "aboutItem": { "type": "string", "maxLength": 1500 },
         "description": { "type": "string", "maxLength": 1200 },

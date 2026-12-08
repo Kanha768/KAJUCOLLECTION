@@ -1,7 +1,12 @@
 import { useEffect, useState } from 'react';
 import { ShoppingCart, X } from 'lucide-react';
 import { DressSize, Product } from '../types';
-import { calculateDiscountPercent, formatINR, getProductSizes } from '../utils/format';
+import {
+  calculateDiscountPercent,
+  formatINR,
+  getProductSizes,
+  isSizeOutOfStock,
+} from '../utils/format';
 import { ResilientImage } from './ResilientImage';
 
 interface SizeSelectModalProps {
@@ -39,7 +44,7 @@ export function SizeSelectModal({
   );
 
   const handleConfirm = () => {
-    if (!selectedSize) {
+    if (!selectedSize || isSizeOutOfStock(product, selectedSize)) {
       setShowHint(true);
       return;
     }
@@ -119,22 +124,49 @@ export function SizeSelectModal({
             <div className="grid grid-cols-4 gap-2.5">
               {availableSizes.map((size) => {
                 const active = selectedSize === size;
+                const sizeOut = isSizeOutOfStock(product, size);
+                const sizeQty =
+                  product.sizeQuantities &&
+                  typeof product.sizeQuantities[size] === 'number'
+                    ? product.sizeQuantities[size]!
+                    : null;
                 return (
                   <button
                     key={size}
                     type="button"
+                    disabled={sizeOut}
                     onClick={() => {
                       setSelectedSize(size);
                       setShowHint(false);
                     }}
                     aria-pressed={active}
-                    className={`h-11 text-sm font-bold rounded-full border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089] ${
-                      active
-                        ? 'bg-[#9f2089] text-white border-[#9f2089]'
-                        : 'bg-white text-gray-800 border-gray-300 hover:border-[#9f2089] hover:text-[#9f2089]'
+                    className={`min-h-[46px] py-1.5 text-sm font-bold rounded-full border transition-colors flex flex-col items-center justify-center leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089] ${
+                      sizeOut
+                        ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed'
+                        : active
+                          ? 'bg-[#9f2089] text-white border-[#9f2089] cursor-pointer'
+                          : 'bg-white text-gray-800 border-gray-300 hover:border-[#9f2089] hover:text-[#9f2089] cursor-pointer'
                     }`}
                   >
-                    {size}
+                    <span className={sizeOut ? 'line-through' : ''}>
+                      {size}
+                    </span>
+                    {sizeOut ? (
+                      <span className="text-[10px] font-medium text-gray-400">
+                        Out
+                      </span>
+                    ) : (
+                      sizeQty !== null &&
+                      sizeQty <= 3 && (
+                        <span
+                          className={`text-[10px] font-semibold tabular-nums ${
+                            active ? 'text-white/90' : 'text-amber-700'
+                          }`}
+                        >
+                          {sizeQty} left
+                        </span>
+                      )
+                    )}
                   </button>
                 );
               })}

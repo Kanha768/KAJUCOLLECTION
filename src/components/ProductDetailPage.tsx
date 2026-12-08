@@ -31,7 +31,9 @@ import {
   getProductImages,
   getProductReviewCount,
   getProductSizes,
+  getSizeStockQuantity,
   isProductOutOfStock,
+  isSizeOutOfStock,
 } from '../utils/format';
 import { ResilientImage } from './ResilientImage';
 
@@ -158,10 +160,19 @@ export function ProductDetailPage({
         )
       : baseRating;
   const outOfStock = isProductOutOfStock(product);
+  const selectedSizeStock = selectedSize
+    ? getSizeStockQuantity(product, selectedSize)
+    : typeof product.stockQuantity === 'number'
+      ? product.stockQuantity
+      : null;
   const maxSelectableQty =
-    typeof product.stockQuantity === 'number' && product.stockQuantity > 0
-      ? Math.min(20, product.stockQuantity)
+    typeof selectedSizeStock === 'number' && selectedSizeStock > 0
+      ? Math.min(20, selectedSizeStock)
       : 20;
+
+  useEffect(() => {
+    setQuantity((q) => Math.max(1, Math.min(maxSelectableQty, q)));
+  }, [maxSelectableQty]);
 
   const matchingCoupons = useMemo(
     () =>
@@ -821,18 +832,24 @@ export function ProductDetailPage({
                 <div className="flex flex-wrap gap-2">
                   {availableSizes.map((size) => {
                     const active = selectedSize === size;
+                    const sizeOut = isSizeOutOfStock(product, size);
+                    const sizeQty =
+                      product.sizeQuantities &&
+                      typeof product.sizeQuantities[size] === 'number'
+                        ? product.sizeQuantities[size]!
+                        : null;
                     return (
                       <button
                         key={size}
                         type="button"
-                        disabled={outOfStock}
+                        disabled={outOfStock || sizeOut}
                         onClick={() => {
                           setSelectedSize(size);
                           setSizeError(false);
                         }}
                         aria-pressed={active}
-                        className={`min-w-[60px] h-10 px-4 text-xs sm:text-sm font-bold rounded-md border transition-colors ${
-                          outOfStock
+                        className={`min-w-[64px] min-h-[42px] px-3.5 py-1.5 text-xs sm:text-sm font-bold rounded-md border transition-colors flex flex-col items-center justify-center leading-tight ${
+                          outOfStock || sizeOut
                             ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed'
                             : active
                               ? 'bg-[#fdf2fa] text-[#9f2089] border-[#9f2089] cursor-pointer'
@@ -841,7 +858,21 @@ export function ProductDetailPage({
                                 : 'bg-white text-gray-800 border-gray-300 hover:border-[#9f2089] cursor-pointer'
                         }`}
                       >
-                        {size}
+                        <span className={sizeOut ? 'line-through' : ''}>
+                          {size}
+                        </span>
+                        {sizeOut ? (
+                          <span className="text-[10px] font-medium text-gray-400">
+                            Out
+                          </span>
+                        ) : (
+                          sizeQty !== null &&
+                          sizeQty <= 3 && (
+                            <span className="text-[10px] font-semibold text-amber-700 tabular-nums">
+                              {sizeQty} left
+                            </span>
+                          )
+                        )}
                       </button>
                     );
                   })}
@@ -885,6 +916,17 @@ export function ProductDetailPage({
                   </button>
                 </div>
                 {!outOfStock &&
+                  selectedSize &&
+                  typeof selectedSizeStock === 'number' &&
+                  selectedSizeStock > 0 && (
+                    <span className="text-xs font-semibold text-amber-700 tabular-nums">
+                      {selectedSizeStock <= 5
+                        ? `Only ${selectedSizeStock} left in size ${selectedSize}`
+                        : `${selectedSizeStock} available in size ${selectedSize}`}
+                    </span>
+                  )}
+                {!outOfStock &&
+                  !selectedSize &&
                   typeof product.stockQuantity === 'number' && (
                     <span className="text-xs font-semibold text-amber-700 tabular-nums">
                       {product.stockQuantity <= 5

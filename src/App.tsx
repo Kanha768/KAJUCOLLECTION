@@ -59,6 +59,7 @@ import {
   Coupon,
   CouponPaymentScope,
   DeliveryHistoryEntry,
+  DRESS_SIZES,
   DressSize,
   Order,
   OrderStatus,
@@ -71,8 +72,10 @@ import {
   formatINR,
   formatOrderDisplayId,
   getCustomerDeliveryMessage,
+  getProductReviewCount,
   isProductOutOfStock,
   isSafeHttpUrl,
+  isSizeOutOfStock,
 } from './utils/format';
 import {
   triggerAdminNewOrderAlert,
@@ -1022,6 +1025,25 @@ function StorefrontApp() {
         setProducts(
           snap.docs.map((d) => {
             const data = d.data();
+            let parsedSizeQuantities: Partial<Record<DressSize, number>> | undefined;
+            if (
+              data.sizeQuantities &&
+              typeof data.sizeQuantities === 'object' &&
+              !Array.isArray(data.sizeQuantities)
+            ) {
+              const rawMap = data.sizeQuantities as Record<string, unknown>;
+              const map: Partial<Record<DressSize, number>> = {};
+              let hasAny = false;
+              for (const s of DRESS_SIZES) {
+                if (typeof rawMap[s] === 'number' && Number.isFinite(rawMap[s])) {
+                  map[s] = Math.max(0, Math.floor(rawMap[s] as number));
+                  hasAny = true;
+                }
+              }
+              if (hasAny) {
+                parsedSizeQuantities = map;
+              }
+            }
             return {
               id: d.id,
               category: String(data.category || ''),
@@ -1046,6 +1068,7 @@ function StorefrontApp() {
                         s === 'S' || s === 'M' || s === 'L' || s === 'XL'
                     )
                 : undefined,
+              sizeQuantities: parsedSizeQuantities,
               reviewCount:
                 typeof data.reviewCount === 'number'
                   ? data.reviewCount
@@ -1170,6 +1193,33 @@ function StorefrontApp() {
     }
     return Array.from(map.values());
   }, [cloudReviews, localReviewTick]);
+
+  const liveRatingByProductId = useMemo(() => {
+    const sums = new Map<string, { sum: number; count: number }>();
+    for (const r of allReviews) {
+      if (!r.productId) continue;
+      const cur = sums.get(r.productId) || { sum: 0, count: 0 };
+      sums.set(r.productId, {
+        sum: cur.sum + (Number(r.rating) || 0),
+        count: cur.count + 1,
+      });
+    }
+    const result = new Map<string, { rating: number; count: number }>();
+    for (const p of products) {
+      const extra = sums.get(p.id);
+      const baseCount = getProductReviewCount(p);
+      if (extra && extra.count > 0) {
+        const baseRating = Math.min(5, Math.max(0, Number(p.rating) || 4.4));
+        const totalCount = baseCount + extra.count;
+        const avg = Math.min(
+          5,
+          Math.max(1, (baseRating * baseCount + extra.sum) / Math.max(1, totalCount))
+        );
+        result.set(p.id, { rating: avg, count: totalCount });
+      }
+    }
+    return result;
+  }, [allReviews, products]);
 
   const displayedProducts = useMemo(() => {
     let list = [...products];
@@ -1309,12 +1359,32 @@ function StorefrontApp() {
   const handleAddToBag = (product: Product, size: DressSize, qty = 1) => {
     clearStrictLogoutForGuestAction();
     const liveProduct = products.find((p) => p.id === product.id) ?? product;
-    if (isProductOutOfStock(liveProduct)) return;
+    if (isProductOutOfStock(liveProduct) || isSizeOutOfStock(liveProduct, size)) {
+      return;
+    }
     const safeQty = Math.max(1, Math.min(20, Math.floor(Number(qty) || 1)));
     const key = `${liveProduct.id}_${size}`;
     setBagItems((prev) => {
       let addable = safeQty;
-      if (typeof liveProduct.stockQuantity === 'number') {
+      if (
+        liveProduct.sizeQuantities &&
+        typeof liveProduct.sizeQuantities[size] === 'number'
+      ) {
+        const sizeLimit = Math.max(
+          0,
+          Math.floor(liveProduct.sizeQuantities[size]!)
+        );
+        const inBagForSize = prev
+          .filter(
+            (item) => item.product.id === liveProduct.id && item.size === size
+          )
+          .reduce((sum, item) => sum + item.quantity, 0);
+        const remaining = sizeLimit - inBagForSize;
+        if (remaining <= 0) {
+          return prev;
+        }
+        addable = Math.min(addable, remaining);
+      } else if (typeof liveProduct.stockQuantity === 'number') {
         const totalInBag = prev
           .filter((item) => item.product.id === liveProduct.id)
           .reduce((sum, item) => sum + item.quantity, 0);
@@ -1347,7 +1417,9 @@ function StorefrontApp() {
   ) => {
     clearStrictLogoutForGuestAction();
     const liveProduct = products.find((p) => p.id === product.id) ?? product;
-    if (isProductOutOfStock(liveProduct)) return;
+    if (isProductOutOfStock(liveProduct) || isSizeOutOfStock(liveProduct, size)) {
+      return;
+    }
     handleAddToBag(liveProduct, size, qty);
     setQuickViewProduct(null);
     setWishlistOpen(false);
@@ -1377,7 +1449,9 @@ function StorefrontApp() {
 
   const handleMoveWishlistToBag = (product: Product, size: DressSize) => {
     const liveProduct = products.find((p) => p.id === product.id) ?? product;
-    if (isProductOutOfStock(liveProduct)) return;
+    if (isProductOutOfStock(liveProduct) || isSizeOutOfStock(liveProduct, size)) {
+      return;
+    }
     setWishlistItems((prev) => prev.filter((item) => item.id !== product.id));
     handleAddAndGoToCheckout(liveProduct, size);
   };
@@ -1389,8 +1463,31 @@ function StorefrontApp() {
         if (target) {
           const liveProduct =
             products.find((p) => p.id === target.product.id) ?? target.product;
-          if (isProductOutOfStock(liveProduct)) return prev;
-          if (typeof liveProduct.stockQuantity === 'number') {
+          if (
+            isProductOutOfStock(liveProduct) ||
+            isSizeOutOfStock(liveProduct, target.size)
+          ) {
+            return prev;
+          }
+          if (
+            liveProduct.sizeQuantities &&
+            typeof liveProduct.sizeQuantities[target.size] === 'number'
+          ) {
+            const sizeLimit = Math.max(
+              0,
+              Math.floor(liveProduct.sizeQuantities[target.size]!)
+            );
+            const inBagForSize = prev
+              .filter(
+                (item) =>
+                  item.product.id === liveProduct.id &&
+                  item.size === target.size
+              )
+              .reduce((sum, item) => sum + item.quantity, 0);
+            if (inBagForSize + delta > sizeLimit) {
+              return prev;
+            }
+          } else if (typeof liveProduct.stockQuantity === 'number') {
             const totalInBag = prev
               .filter((item) => item.product.id === liveProduct.id)
               .reduce((sum, item) => sum + item.quantity, 0);
@@ -1649,20 +1746,24 @@ function StorefrontApp() {
                   </div>
                 ) : (
                   <div className="grid grid-cols-2 gap-px bg-gray-200 border-y border-gray-200 sm:border-0 sm:bg-transparent sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 sm:gap-4">
-                    {displayedProducts.map((product) => (
-                      <ProductCard
-                        key={product.id}
-                        product={product}
-                        coupons={coupons}
-                        isWishlisted={wishlistIds.has(product.id)}
-                        onToggleWishlist={handleToggleWishlist}
-                        onAddToBag={handleAddAndGoToCheckout}
-                        onRequestSize={(p) =>
-                          setSizePromptState({ product: p })
-                        }
-                        onQuickView={handleOpenProductPage}
-                      />
-                    ))}
+                    {displayedProducts.map((product) => {
+                      const liveStats = liveRatingByProductId.get(product.id);
+                      return (
+                        <ProductCard
+                          key={product.id}
+                          product={product}
+                          coupons={coupons}
+                          liveRating={liveStats?.rating}
+                          liveReviewCount={liveStats?.count}
+                          isWishlisted={wishlistIds.has(product.id)}
+                          onToggleWishlist={handleToggleWishlist}
+                          onRequestSize={(p) =>
+                            setSizePromptState({ product: p })
+                          }
+                          onQuickView={handleOpenProductPage}
+                        />
+                      );
+                    })}
                   </div>
                 )}
               </section>

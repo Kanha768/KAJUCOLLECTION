@@ -19,6 +19,7 @@ import {
   getProductReviewCount,
   getProductSizes,
   isProductOutOfStock,
+  isSizeOutOfStock,
 } from '../utils/format';
 import { ResilientImage } from './ResilientImage';
 
@@ -96,7 +97,7 @@ export function ProductQuickViewModal({
 
   const handleAdd = () => {
     if (outOfStock) return;
-    if (!selectedSize) {
+    if (!selectedSize || isSizeOutOfStock(product, selectedSize)) {
       setSizeError(true);
       return;
     }
@@ -107,7 +108,7 @@ export function ProductQuickViewModal({
 
   const handleBuy = () => {
     if (outOfStock) return;
-    if (!selectedSize) {
+    if (!selectedSize || isSizeOutOfStock(product, selectedSize)) {
       setSizeError(true);
       return;
     }
@@ -270,24 +271,47 @@ export function ProductQuickViewModal({
               <div className="flex flex-wrap gap-2">
                 {availableSizes.map((size) => {
                   const active = selectedSize === size;
+                  const sizeOut = isSizeOutOfStock(product, size);
+                  const sizeQty =
+                    product.sizeQuantities &&
+                    typeof product.sizeQuantities[size] === 'number'
+                      ? product.sizeQuantities[size]!
+                      : null;
                   return (
                     <button
                       key={size}
                       type="button"
+                      disabled={outOfStock || sizeOut}
                       onClick={() => {
                         setSelectedSize(size);
                         setSizeError(false);
                       }}
                       aria-pressed={active}
-                      className={`min-w-[54px] h-10 px-4 text-sm font-semibold rounded-full border transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-[#fdf2fa] text-[#9f2089] border-[#9f2089]'
-                          : sizeError
-                            ? 'bg-red-50/40 text-gray-800 border-red-400 hover:border-[#9f2089]'
-                            : 'bg-white text-gray-800 border-gray-300 hover:border-gray-400'
+                      className={`min-w-[58px] min-h-[42px] px-3.5 py-1 text-sm font-semibold rounded-full border transition-colors flex flex-col items-center justify-center leading-tight ${
+                        outOfStock || sizeOut
+                          ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed'
+                          : active
+                            ? 'bg-[#fdf2fa] text-[#9f2089] border-[#9f2089] cursor-pointer'
+                            : sizeError
+                              ? 'bg-red-50/40 text-gray-800 border-red-400 hover:border-[#9f2089] cursor-pointer'
+                              : 'bg-white text-gray-800 border-gray-300 hover:border-gray-400 cursor-pointer'
                       }`}
                     >
-                      {size}
+                      <span className={sizeOut ? 'line-through' : ''}>
+                        {size}
+                      </span>
+                      {sizeOut ? (
+                        <span className="text-[10px] font-medium text-gray-400">
+                          Out
+                        </span>
+                      ) : (
+                        sizeQty !== null &&
+                        sizeQty <= 3 && (
+                          <span className="text-[10px] font-semibold text-amber-700 tabular-nums">
+                            {sizeQty} left
+                          </span>
+                        )
+                      )}
                     </button>
                   );
                 })}

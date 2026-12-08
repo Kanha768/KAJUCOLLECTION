@@ -38,6 +38,7 @@ export interface Product {
   description?: string;
   fabric?: string;
   sizes?: DressSize[];
+  sizeQuantities?: Partial<Record<DressSize, number>>;
   reviewCount?: number;
   inStock?: boolean;
   stockQuantity?: number;

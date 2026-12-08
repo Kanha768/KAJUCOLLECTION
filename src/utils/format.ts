@@ -188,6 +188,38 @@ export function getProductSizes(product: Product): DressSize[] {
   return [...DRESS_SIZES];
 }
 
+export function getSizeStockQuantity(
+  product: Product,
+  size: DressSize
+): number | null {
+  if (product.inStock === false) return 0;
+  if (
+    product.sizeQuantities &&
+    typeof product.sizeQuantities[size] === 'number' &&
+    Number.isFinite(product.sizeQuantities[size])
+  ) {
+    return Math.max(0, Math.floor(product.sizeQuantities[size]!));
+  }
+  if (
+    typeof product.stockQuantity === 'number' &&
+    Number.isFinite(product.stockQuantity)
+  ) {
+    return Math.max(0, Math.floor(product.stockQuantity));
+  }
+  return null;
+}
+
+export function isSizeOutOfStock(product: Product, size: DressSize): boolean {
+  if (isProductOutOfStock(product)) return true;
+  if (
+    product.sizeQuantities &&
+    typeof product.sizeQuantities[size] === 'number'
+  ) {
+    return product.sizeQuantities[size]! <= 0;
+  }
+  return false;
+}
+
 export function getBannerImages(banner: Banner): string[] {
   const list = Array.isArray(banner.imageUrls)
     ? banner.imageUrls.map((u) => u.trim()).filter(Boolean)
@@ -390,6 +422,18 @@ export function isProductOutOfStock(product: Product): boolean {
     product.stockQuantity <= 0
   ) {
     return true;
+  }
+  if (product.sizeQuantities) {
+    const offered = getProductSizes(product);
+    const hasTrackedSizes = offered.some(
+      (size) => typeof product.sizeQuantities?.[size] === 'number'
+    );
+    if (
+      hasTrackedSizes &&
+      offered.every((size) => (product.sizeQuantities?.[size] ?? 0) <= 0)
+    ) {
+      return true;
+    }
   }
   return false;
 }

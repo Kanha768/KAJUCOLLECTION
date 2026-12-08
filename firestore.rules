@@ -95,6 +95,14 @@ service cloud.firestore {
           data.sizes.size() <= 4 &&
           data.sizes.hasOnly(['S', 'M', 'L', 'XL'])
         )) &&
+        (!('sizeQuantities' in data) || (
+          data.sizeQuantities is map &&
+          data.sizeQuantities.keys().hasOnly(['S', 'M', 'L', 'XL']) &&
+          (!('S' in data.sizeQuantities) || (data.sizeQuantities.S is number && data.sizeQuantities.S >= 0 && data.sizeQuantities.S <= 100000)) &&
+          (!('M' in data.sizeQuantities) || (data.sizeQuantities.M is number && data.sizeQuantities.M >= 0 && data.sizeQuantities.M <= 100000)) &&
+          (!('L' in data.sizeQuantities) || (data.sizeQuantities.L is number && data.sizeQuantities.L >= 0 && data.sizeQuantities.L <= 100000)) &&
+          (!('XL' in data.sizeQuantities) || (data.sizeQuantities.XL is number && data.sizeQuantities.XL >= 0 && data.sizeQuantities.XL <= 100000))
+        )) &&
         (!('fabric' in data) || (data.fabric is string && data.fabric.size() <= 160)) &&
         (!('aboutItem' in data) || (data.aboutItem is string && data.aboutItem.size() <= 1500)) &&
         (!('description' in data) || (data.description is string && data.description.size() <= 1200)) &&
@@ -253,7 +261,7 @@ service cloud.firestore {
         ]) &&
         incoming().keys().hasOnly([
           'category', 'title', 'originalPrice', 'offerPrice', 'rating',
-          'imageUrl', 'imageUrls', 'sizes', 'fabric', 'aboutItem', 'description',
+          'imageUrl', 'imageUrls', 'sizes', 'sizeQuantities', 'fabric', 'aboutItem', 'description',
           'reviewCount', 'inStock', 'stockQuantity', 'createdAt'
         ]) &&
         incoming().createdAt == request.time &&
@@ -263,7 +271,7 @@ service cloud.firestore {
         isValidProductData(incoming()) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'category', 'title', 'originalPrice', 'offerPrice', 'rating',
-          'imageUrl', 'imageUrls', 'sizes', 'fabric', 'aboutItem', 'description',
+          'imageUrl', 'imageUrls', 'sizes', 'sizeQuantities', 'fabric', 'aboutItem', 'description',
           'reviewCount', 'inStock', 'stockQuantity'
         ]);
       allow delete: if isAdmin() && isValidId(productId);

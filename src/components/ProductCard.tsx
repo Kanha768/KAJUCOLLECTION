@@ -1,19 +1,17 @@
 import { memo, useState } from 'react';
 import {
-  Check,
   ChevronLeft,
   ChevronRight,
   Heart,
   ShoppingCart,
   Star,
 } from 'lucide-react';
-import { Coupon, DressSize, Product } from '../types';
+import { Coupon, Product } from '../types';
 import {
   calculateDiscountPercent,
   formatINR,
   getProductImages,
   getProductReviewCount,
-  getProductSizes,
   isProductOutOfStock,
 } from '../utils/format';
 import { ResilientImage } from './ResilientImage';
@@ -21,9 +19,10 @@ import { ResilientImage } from './ResilientImage';
 interface ProductCardProps {
   product: Product;
   coupons?: Coupon[];
+  liveRating?: number;
+  liveReviewCount?: number;
   isWishlisted: boolean;
   onToggleWishlist: (product: Product) => void;
-  onAddToBag: (product: Product, size: DressSize) => void;
   onRequestSize: (product: Product) => void;
   onQuickView: (product: Product) => void;
 }
@@ -31,26 +30,27 @@ interface ProductCardProps {
 export const ProductCard = memo(function ProductCard({
   product,
   coupons = [],
+  liveRating,
+  liveReviewCount,
   isWishlisted,
   onToggleWishlist,
-  onAddToBag,
   onRequestSize,
   onQuickView,
 }: ProductCardProps) {
-  const [selectedSize, setSelectedSize] = useState<DressSize | null>(null);
-  const [justAdded, setJustAdded] = useState(false);
   const [imageIndex, setImageIndex] = useState(0);
 
   const images = getProductImages(product);
-  const availableSizes = getProductSizes(product);
   const activeImage = images[imageIndex] || images[0] || product.imageUrl;
 
   const discountPercent = calculateDiscountPercent(
     product.originalPrice,
     product.offerPrice
   );
-  const safeRating = Math.min(5, Math.max(0, Number(product.rating) || 4.2));
-  const reviewCount = getProductReviewCount(product);
+  const safeRating = Math.min(
+    5,
+    Math.max(0, liveRating ?? (Number(product.rating) || 4.2))
+  );
+  const reviewCount = liveReviewCount ?? getProductReviewCount(product);
   const outOfStock = isProductOutOfStock(product);
 
   const matchingCoupons = coupons.filter(
@@ -72,13 +72,7 @@ export const ProductCard = memo(function ProductCard({
 
   const handleAdd = () => {
     if (outOfStock) return;
-    if (!selectedSize) {
-      onRequestSize(product);
-      return;
-    }
-    onAddToBag(product, selectedSize);
-    setJustAdded(true);
-    window.setTimeout(() => setJustAdded(false), 1200);
+    onRequestSize(product);
   };
 
   return (
@@ -88,7 +82,7 @@ export const ProductCard = memo(function ProductCard({
         <button
           type="button"
           onClick={() => onQuickView(product)}
-          aria-label={`Quick view ${product.title}`}
+          aria-label={`View ${product.title}`}
           className="block w-full h-full text-left cursor-pointer focus-visible:outline-none"
         >
           <ResilientImage
@@ -259,34 +253,8 @@ export const ProductCard = memo(function ProductCard({
           </div>
         </button>
 
-        {/* Desktop Inline Size Selector + Add to Cart (mobile opens Quick View on card tap) */}
-        <div className="hidden sm:block mt-auto pt-3 space-y-2.5">
-          <div className="grid grid-cols-4 gap-1">
-            {availableSizes.map((size) => {
-              const isSelected = selectedSize === size;
-              return (
-                <button
-                  key={size}
-                  type="button"
-                  disabled={outOfStock}
-                  onClick={() =>
-                    setSelectedSize((prev) => (prev === size ? null : size))
-                  }
-                  aria-pressed={isSelected}
-                  className={`h-7 text-[11px] font-semibold rounded-full border transition-colors ${
-                    outOfStock
-                      ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed'
-                      : isSelected
-                        ? 'bg-[#fdf2fa] text-[#9f2089] border-[#9f2089] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089]'
-                        : 'bg-white text-gray-700 border-gray-300 hover:border-gray-400 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089]'
-                  }`}
-                >
-                  {size}
-                </button>
-              );
-            })}
-          </div>
-
+        {/* Desktop Add to Cart (size picker appears on click) */}
+        <div className="hidden sm:block mt-auto pt-3">
           <button
             type="button"
             disabled={outOfStock}
@@ -294,18 +262,11 @@ export const ProductCard = memo(function ProductCard({
             className={`w-full py-2 px-3 min-h-[40px] inline-flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089] focus-visible:ring-offset-1 ${
               outOfStock
                 ? 'bg-gray-200 text-gray-500 cursor-not-allowed'
-                : justAdded
-                  ? 'bg-[#038D63] text-white cursor-pointer'
-                  : 'bg-[#9f2089] hover:bg-[#821970] text-white cursor-pointer'
+                : 'bg-[#9f2089] hover:bg-[#821970] text-white cursor-pointer'
             }`}
           >
             {outOfStock ? (
               <span>Out of Stock</span>
-            ) : justAdded ? (
-              <>
-                <Check className="w-4 h-4" aria-hidden="true" />
-                <span>Added ({selectedSize})</span>
-              </>
             ) : (
               <>
                 <ShoppingCart className="w-4 h-4" aria-hidden="true" />

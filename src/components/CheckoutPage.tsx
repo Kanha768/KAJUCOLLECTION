@@ -258,10 +258,16 @@ export function CheckoutPage({
 
     if (products.length > 0) {
       const requestedQtyByProduct = new Map<string, number>();
+      const requestedQtyByProductSize = new Map<string, number>();
       for (const item of items) {
         requestedQtyByProduct.set(
           item.product.id,
           (requestedQtyByProduct.get(item.product.id) || 0) + item.quantity
+        );
+        const sizeKey = `${item.product.id}_${item.size}`;
+        requestedQtyByProductSize.set(
+          sizeKey,
+          (requestedQtyByProductSize.get(sizeKey) || 0) + item.quantity
         );
       }
       for (const item of items) {
@@ -278,15 +284,39 @@ export function CheckoutPage({
           );
           return;
         }
-        const totalRequested = requestedQtyByProduct.get(liveProduct.id) || 0;
         if (
-          typeof liveProduct.stockQuantity === 'number' &&
-          totalRequested > liveProduct.stockQuantity
+          liveProduct.sizeQuantities &&
+          typeof liveProduct.sizeQuantities[item.size] === 'number'
         ) {
-          setOrderError(
-            `Only ${liveProduct.stockQuantity} unit(s) left in stock for "${liveProduct.title}". Please adjust your cart quantity.`
+          const sizeStock = Math.max(
+            0,
+            Math.floor(liveProduct.sizeQuantities[item.size]!)
           );
-          return;
+          const requestedForSize =
+            requestedQtyByProductSize.get(`${liveProduct.id}_${item.size}`) || 0;
+          if (sizeStock <= 0) {
+            setOrderError(
+              `Size ${item.size} of "${liveProduct.title}" is currently out of stock. Please remove it or pick another size.`
+            );
+            return;
+          }
+          if (requestedForSize > sizeStock) {
+            setOrderError(
+              `Only ${sizeStock} unit(s) left in size ${item.size} for "${liveProduct.title}". Please adjust your cart quantity.`
+            );
+            return;
+          }
+        } else {
+          const totalRequested = requestedQtyByProduct.get(liveProduct.id) || 0;
+          if (
+            typeof liveProduct.stockQuantity === 'number' &&
+            totalRequested > liveProduct.stockQuantity
+          ) {
+            setOrderError(
+              `Only ${liveProduct.stockQuantity} unit(s) left in stock for "${liveProduct.title}". Please adjust your cart quantity.`
+            );
+            return;
+          }
         }
       }
     }

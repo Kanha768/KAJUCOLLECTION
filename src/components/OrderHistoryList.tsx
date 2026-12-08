@@ -634,6 +634,16 @@ export function OrderHistoryList({
                 </div>
               )}
 
+              {order.status === 'Delivered' && (
+                <div className="bg-emerald-50 border border-emerald-200 text-[#038D63] rounded-lg px-3 py-2 text-xs font-semibold flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    Delivered — Your order is complete! Tap the stars below to
+                    rate your dress.
+                  </span>
+                </div>
+              )}
+
               {order.status === 'Rejected' && (
                 <div className="bg-red-50 border border-red-200 text-red-700 rounded-lg px-3 py-2 text-xs font-semibold flex items-center gap-2">
                   <XCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -700,7 +710,13 @@ export function OrderHistoryList({
                       </div>
 
                       {showDeliveredRating && (
-                        <div className="bg-[#F8F8FA] border border-gray-200 rounded-lg px-3 py-2.5 space-y-2">
+                        <div
+                          className={`rounded-lg px-3 py-2.5 space-y-2 border ${
+                            existingReview
+                              ? 'bg-[#F8F8FA] border-gray-200'
+                              : 'bg-[#fdf2fa]/70 border-[#f2c6ea]'
+                          }`}
+                        >
                           {!isEditingThis ? (
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               {existingReview ? (
@@ -727,8 +743,8 @@ export function OrderHistoryList({
                                 </div>
                               ) : (
                                 <div className="flex flex-wrap items-center gap-2">
-                                  <span className="text-xs font-semibold text-gray-700">
-                                    Rate this dress:
+                                  <span className="text-xs font-bold text-gray-900">
+                                    Rate this product:
                                   </span>
                                   <div
                                     className="inline-flex items-center gap-0.5"
@@ -746,7 +762,7 @@ export function OrderHistoryList({
                                           )
                                         }
                                         aria-label={`Give ${star} star${star > 1 ? 's' : ''} to ${item.title}`}
-                                        className="p-1 text-gray-300 hover:text-amber-500 transition-colors cursor-pointer"
+                                        className="p-1 text-amber-400 hover:text-amber-500 hover:scale-110 transition-all cursor-pointer"
                                       >
                                         <Star className="w-4 h-4 fill-current" />
                                       </button>
@@ -764,9 +780,13 @@ export function OrderHistoryList({
                                     existingReview?.comment
                                   )
                                 }
-                                className="text-[11px] font-bold text-[#9f2089] hover:underline cursor-pointer shrink-0"
+                                className={
+                                  existingReview
+                                    ? 'text-[11px] font-bold text-[#9f2089] hover:underline cursor-pointer shrink-0'
+                                    : 'px-3 py-1.5 text-[11px] font-bold text-white bg-[#9f2089] hover:bg-[#821970] rounded-md transition-colors cursor-pointer shrink-0'
+                                }
                               >
-                                {existingReview ? 'Edit Rating' : 'Write Review'}
+                                {existingReview ? 'Edit Rating' : 'Give Rating'}
                               </button>
                             </div>
                           ) : (
