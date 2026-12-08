@@ -1414,26 +1414,26 @@ function StorefrontApp() {
 
               <section
                 aria-label="Women's dresses"
-                className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pb-14"
+                className="max-w-7xl mx-auto px-0 sm:px-6 lg:px-8 pb-10 sm:pb-14"
               >
                 {productsLoading ? (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4">
-                    {Array.from({ length: 5 }).map((_, idx) => (
+                  <div className="grid grid-cols-2 gap-px bg-gray-200 border-y border-gray-200 sm:border-0 sm:bg-transparent sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 sm:gap-4">
+                    {Array.from({ length: 6 }).map((_, idx) => (
                       <div
                         key={idx}
-                        className="bg-white border border-gray-200 rounded-xl overflow-hidden animate-pulse"
+                        className="bg-white border-0 sm:border sm:border-gray-200 rounded-none sm:rounded-xl overflow-hidden animate-pulse"
                       >
-                        <div className="aspect-[3/4] bg-gray-200" />
-                        <div className="p-3.5 space-y-2.5">
-                          <div className="h-3.5 w-3/4 bg-gray-200 rounded" />
-                          <div className="h-4 w-1/2 bg-gray-200 rounded" />
-                          <div className="h-9 w-full bg-gray-200 rounded" />
+                        <div className="aspect-[4/4.6] sm:aspect-[3/4] bg-gray-200" />
+                        <div className="p-2.5 sm:p-3.5 space-y-2">
+                          <div className="h-3.5 w-4/5 bg-gray-200 rounded" />
+                          <div className="h-4 w-1/3 bg-gray-200 rounded" />
+                          <div className="h-4 w-12 bg-gray-200 rounded-full" />
                         </div>
                       </div>
                     ))}
                   </div>
                 ) : displayedProducts.length === 0 ? (
-                  <div className="bg-white border border-gray-200 rounded-xl p-10 sm:p-14 text-center space-y-3">
+                  <div className="mx-3 sm:mx-0 bg-white border border-gray-200 rounded-xl p-10 sm:p-14 text-center space-y-3">
                     <h3 className="text-xl sm:text-2xl font-bold text-gray-900">
                       {searchQuery.trim()
                         ? `No dresses matched "${searchQuery.trim()}"`
@@ -1459,11 +1459,12 @@ function StorefrontApp() {
                     )}
                   </div>
                 ) : (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4">
+                  <div className="grid grid-cols-2 gap-px bg-gray-200 border-y border-gray-200 sm:border-0 sm:bg-transparent sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 sm:gap-4">
                     {displayedProducts.map((product) => (
                       <ProductCard
                         key={product.id}
                         product={product}
+                        coupons={coupons}
                         isWishlisted={wishlistIds.has(product.id)}
                         onToggleWishlist={handleToggleWishlist}
                         onAddToBag={handleAddAndGoToCheckout}
