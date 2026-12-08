@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, updateProfile, User } from 'firebase/auth';
+import { onAuthStateChanged, signOut, updateProfile, User } from 'firebase/auth';
 import {
   collection,
   limit,
@@ -66,6 +66,7 @@ import {
 const BAG_STORAGE_KEY = 'kaju_collection_bag_v1';
 const WISHLIST_STORAGE_KEY = 'kaju_collection_wishlist_v1';
 const LOCAL_ORDERS_KEY = 'kaju_collection_local_orders_v1';
+const STRICT_LOGOUT_KEY = 'kaju_strict_logged_out_v1';
 
 interface WebsiteOrderNotification {
   id: string;
@@ -84,15 +85,29 @@ interface SeenOrderSnapshot {
 }
 
 function StorefrontApp() {
-  const [currentView, setCurrentView] = useState<AppView>(() =>
-    window.location.hash === '#admin'
+  const strictLoggedOutRef = useRef<boolean>(
+    (() => {
+      try {
+        return window.sessionStorage.getItem(STRICT_LOGOUT_KEY) === '1';
+      } catch {
+        return false;
+      }
+    })()
+  );
+  const prevUserUidRef = useRef<string | null>(null);
+
+  const [currentView, setCurrentView] = useState<AppView>(() => {
+    if (strictLoggedOutRef.current) {
+      return 'storefront';
+    }
+    return window.location.hash === '#admin'
       ? 'admin'
       : window.location.hash === '#orders'
         ? 'orders'
         : window.location.hash === '#checkout'
           ? 'checkout'
-          : 'storefront'
-  );
+          : 'storefront';
+  });
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [, setProfileVersion] = useState(0);
@@ -179,6 +194,80 @@ function StorefrontApp() {
     }
   }, [wishlistItems]);
 
+  const applyStrictLoggedOutCleanup = useCallback((pushGuard = false) => {
+    strictLoggedOutRef.current = true;
+    try {
+      window.sessionStorage.setItem(STRICT_LOGOUT_KEY, '1');
+      window.localStorage.removeItem(BAG_STORAGE_KEY);
+      window.localStorage.removeItem(WISHLIST_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+
+    cloudOrdersRef.current = [];
+    setBagItems([]);
+    setWishlistItems([]);
+    setOrderNotifications([]);
+    setAuthModalOpen(false);
+    setBagOpen(false);
+    setWishlistOpen(false);
+    setQuickViewProduct(null);
+    setSizePromptState(null);
+    setActivePolicy(null);
+    setCurrentView('storefront');
+
+    const cleanUrl = window.location.pathname + window.location.search;
+    try {
+      window.history.replaceState(
+        { view: 'storefront', loggedOut: true },
+        '',
+        cleanUrl
+      );
+      if (pushGuard) {
+        window.history.pushState(
+          { view: 'storefront', loggedOut: true },
+          '',
+          cleanUrl
+        );
+      }
+    } catch {
+      if (window.location.hash) {
+        window.location.hash = '';
+      }
+    }
+  }, []);
+
+  const handleGlobalLogout = useCallback(async () => {
+    applyStrictLoggedOutCleanup(true);
+    try {
+      await signOut(auth);
+    } catch (err) {
+      console.error('Error signing out:', err);
+    } finally {
+      applyStrictLoggedOutCleanup(false);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [applyStrictLoggedOutCleanup]);
+
+  useEffect(() => {
+    const canonicalHref = window.location.origin + window.location.pathname;
+    let canonicalLink = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    if (!canonicalLink) {
+      canonicalLink = document.createElement('link');
+      canonicalLink.rel = 'canonical';
+      document.head.appendChild(canonicalLink);
+    }
+    canonicalLink.href = canonicalHref;
+
+    let ogUrlMeta = document.querySelector<HTMLMetaElement>('meta[property="og:url"]');
+    if (!ogUrlMeta) {
+      ogUrlMeta = document.createElement('meta');
+      ogUrlMeta.setAttribute('property', 'og:url');
+      document.head.appendChild(ogUrlMeta);
+    }
+    ogUrlMeta.content = canonicalHref;
+  }, []);
+
   useEffect(() => {
     testConnection();
     const unsubAuth = onAuthStateChanged(auth, (nextUser) => {
@@ -186,6 +275,14 @@ function StorefrontApp() {
       setAuthReady(true);
 
       if (nextUser) {
+        prevUserUidRef.current = nextUser.uid;
+        strictLoggedOutRef.current = false;
+        try {
+          window.sessionStorage.removeItem(STRICT_LOGOUT_KEY);
+        } catch {
+          // Ignore storage errors
+        }
+
         const googleProvider = nextUser.providerData.find(
           (p) => p.providerId === 'google.com'
         );
@@ -206,26 +303,101 @@ function StorefrontApp() {
             .then(() => setProfileVersion((v) => v + 1))
             .catch(() => {});
         }
+      } else {
+        const wasSignedIn = prevUserUidRef.current !== null;
+        prevUserUidRef.current = null;
+
+        let strictFlag = strictLoggedOutRef.current;
+        try {
+          strictFlag =
+            strictFlag ||
+            window.sessionStorage.getItem(STRICT_LOGOUT_KEY) === '1';
+        } catch {
+          // Ignore storage errors
+        }
+
+        if (wasSignedIn || strictFlag) {
+          applyStrictLoggedOutCleanup(false);
+        }
       }
     });
     return unsubAuth;
-  }, []);
+  }, [applyStrictLoggedOutCleanup]);
 
   useEffect(() => {
-    const handleHashChange = () => {
-      setCurrentView(
+    const syncViewFromLocation = () => {
+      const requestedView: AppView =
         window.location.hash === '#admin'
           ? 'admin'
           : window.location.hash === '#orders'
             ? 'orders'
             : window.location.hash === '#checkout'
               ? 'checkout'
-              : 'storefront'
-      );
+              : 'storefront';
+
+      let strictFlag = strictLoggedOutRef.current;
+      try {
+        strictFlag =
+          strictFlag ||
+          window.sessionStorage.getItem(STRICT_LOGOUT_KEY) === '1';
+      } catch {
+        // Ignore storage errors
+      }
+
+      const activeUser = auth.currentUser;
+      if (!activeUser && strictFlag && requestedView !== 'storefront') {
+        applyStrictLoggedOutCleanup(false);
+        return;
+      }
+
+      if (requestedView === 'admin' && !isAdminUser(activeUser)) {
+        setCurrentView('storefront');
+        const cleanUrl = window.location.pathname + window.location.search;
+        try {
+          window.history.replaceState({ view: 'storefront' }, '', cleanUrl);
+        } catch {
+          window.location.hash = '';
+        }
+        return;
+      }
+
+      if (requestedView === 'orders' && !activeUser) {
+        setCurrentView('storefront');
+        const cleanUrl = window.location.pathname + window.location.search;
+        try {
+          window.history.replaceState({ view: 'storefront' }, '', cleanUrl);
+        } catch {
+          window.location.hash = '';
+        }
+        return;
+      }
+
+      setCurrentView(requestedView);
     };
-    window.addEventListener('hashchange', handleHashChange);
-    return () => window.removeEventListener('hashchange', handleHashChange);
-  }, []);
+
+    const handlePageShow = (event: PageTransitionEvent) => {
+      let strictFlag = strictLoggedOutRef.current;
+      try {
+        strictFlag =
+          strictFlag ||
+          window.sessionStorage.getItem(STRICT_LOGOUT_KEY) === '1';
+      } catch {
+        // Ignore storage errors
+      }
+      if ((event.persisted || strictFlag) && !auth.currentUser && strictFlag) {
+        applyStrictLoggedOutCleanup(false);
+      }
+    };
+
+    window.addEventListener('hashchange', syncViewFromLocation);
+    window.addEventListener('popstate', syncViewFromLocation);
+    window.addEventListener('pageshow', handlePageShow);
+    return () => {
+      window.removeEventListener('hashchange', syncViewFromLocation);
+      window.removeEventListener('popstate', syncViewFromLocation);
+      window.removeEventListener('pageshow', handlePageShow);
+    };
+  }, [applyStrictLoggedOutCleanup]);
 
   // Watch customer order delivery history updates (real-time + 30s check) and send website notifications
   useEffect(() => {
@@ -752,9 +924,31 @@ function StorefrontApp() {
     [bagItems]
   );
 
+  const clearStrictLogoutForGuestAction = () => {
+    if (strictLoggedOutRef.current) {
+      strictLoggedOutRef.current = false;
+      try {
+        window.sessionStorage.removeItem(STRICT_LOGOUT_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  };
+
   const handleNavigate = (view: AppView) => {
+    if (view === 'admin' && !isAdminUser(auth.currentUser)) {
+      setCurrentView('storefront');
+      return;
+    }
+    if (view === 'orders' && !auth.currentUser) {
+      setAuthModalOpen(true);
+      return;
+    }
+    if (view === 'checkout') {
+      clearStrictLogoutForGuestAction();
+    }
     setCurrentView(view);
-    window.location.hash =
+    const targetHash =
       view === 'admin'
         ? '#admin'
         : view === 'orders'
@@ -762,6 +956,9 @@ function StorefrontApp() {
           : view === 'checkout'
             ? '#checkout'
             : '';
+    if (window.location.hash !== targetHash) {
+      window.location.hash = targetHash;
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -774,6 +971,7 @@ function StorefrontApp() {
   };
 
   const handleAddToBag = (product: Product, size: DressSize) => {
+    clearStrictLogoutForGuestAction();
     const liveProduct = products.find((p) => p.id === product.id) ?? product;
     if (isProductOutOfStock(liveProduct)) return;
     const key = `${liveProduct.id}_${size}`;
@@ -799,6 +997,7 @@ function StorefrontApp() {
   };
 
   const handleAddAndGoToCheckout = (product: Product, size: DressSize) => {
+    clearStrictLogoutForGuestAction();
     const liveProduct = products.find((p) => p.id === product.id) ?? product;
     if (isProductOutOfStock(liveProduct)) return;
     handleAddToBag(liveProduct, size);
@@ -818,6 +1017,7 @@ function StorefrontApp() {
   };
 
   const handleToggleWishlist = (product: Product) => {
+    clearStrictLogoutForGuestAction();
     setWishlistItems((prev) => {
       const exists = prev.some((item) => item.id === product.id);
       if (exists) {
@@ -874,7 +1074,24 @@ function StorefrontApp() {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F5F5F7] text-[#1F2937]">
-      {showSplash && <SplashScreen onComplete={() => setShowSplash(false)} />}
+      {showSplash && (
+        <SplashScreen
+          onComplete={() => {
+            setShowSplash(false);
+            if (!(window.location.hash === '#admin' && isAdminUser(auth.currentUser))) {
+              setCurrentView('storefront');
+              const cleanUrl = window.location.pathname + window.location.search;
+              try {
+                window.history.replaceState({ view: 'storefront' }, '', cleanUrl);
+              } catch {
+                if (window.location.hash) {
+                  window.location.hash = '';
+                }
+              }
+            }
+          }}
+        />
+      )}
       <Header
         currentView={currentView}
         onNavigate={handleNavigate}
@@ -887,6 +1104,7 @@ function StorefrontApp() {
         onOpenAuth={() => setAuthModalOpen(true)}
         onOpenWishlist={() => setWishlistOpen(true)}
         onOpenBag={() => setBagOpen(true)}
+        onLogout={handleGlobalLogout}
       />
 
       {currentView === 'storefront' && (
@@ -1241,7 +1459,7 @@ function StorefrontApp() {
 
           {/* Bottom Developer Attribution */}
           <div className="mt-5 pt-4 border-t border-gray-100 flex items-center justify-center">
-            <div className="inline-flex items-center gap-1.5 text-xs text-gray-500">
+            <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs text-gray-500 text-center">
               <span>Developed by</span>
               <a
                 href="https://codeweavetechnology.blogspot.com/"
@@ -1267,6 +1485,13 @@ function StorefrontApp() {
                 )}
                 <span>Codeweave Technology</span>
               </a>
+              <span aria-hidden="true">·</span>
+              <span>
+                Owner &amp; Developer:{' '}
+                <strong className="font-semibold text-gray-700">
+                  Kanheilal Behera
+                </strong>
+              </span>
             </div>
           </div>
         </div>
@@ -1279,6 +1504,7 @@ function StorefrontApp() {
         initialTab="auth"
         onOpenAdminPanel={() => handleNavigate('admin')}
         onOpenOrderHistory={() => handleNavigate('orders')}
+        onSignOut={handleGlobalLogout}
         onProfileUpdated={() => setProfileVersion((v) => v + 1)}
       />
 

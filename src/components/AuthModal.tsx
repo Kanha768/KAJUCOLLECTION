@@ -42,6 +42,7 @@ interface AuthModalProps {
   initialTab?: AuthTab;
   onOpenAdminPanel?: () => void;
   onOpenOrderHistory?: () => void;
+  onSignOut?: () => Promise<void> | void;
   onProfileUpdated?: () => void;
 }
 
@@ -52,6 +53,7 @@ export function AuthModal({
   initialTab = 'auth',
   onOpenAdminPanel,
   onOpenOrderHistory,
+  onSignOut,
   onProfileUpdated,
 }: AuthModalProps) {
   const [activeTab, setActiveTab] = useState<AuthTab>(initialTab);
@@ -255,7 +257,6 @@ export function AuthModal({
   };
 
   const handleSignOut = async () => {
-    await signOut(auth);
     setShowDeleteConfirm(false);
     setRequiresReauth(false);
     setReauthPassword('');
@@ -264,6 +265,12 @@ export function AuthModal({
     setNameOverride(null);
     setActiveTab('auth');
     setMode('login');
+    if (onSignOut) {
+      await onSignOut();
+    } else {
+      await signOut(auth);
+      onClose();
+    }
   };
 
   const handleDeleteAccount = async () => {
