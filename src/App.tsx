@@ -1503,13 +1503,6 @@ function StorefrontApp() {
                 )}
                 <span>Codeweave Technology</span>
               </a>
-              <span aria-hidden="true">·</span>
-              <span>
-                Owner &amp; Developer:{' '}
-                <strong className="font-semibold text-gray-700">
-                  Kanheilal Behera
-                </strong>
-              </span>
             </div>
           </div>
         </div>
