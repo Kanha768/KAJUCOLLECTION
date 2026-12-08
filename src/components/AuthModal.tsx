@@ -8,6 +8,7 @@ import {
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updateProfile,
   User,
@@ -40,6 +41,8 @@ interface AuthModalProps {
   onClose: () => void;
   user: User | null;
   initialTab?: AuthTab;
+  initialMode?: AuthFormMode;
+  closeOnAuthSuccess?: boolean;
   onOpenAdminPanel?: () => void;
   onOpenOrderHistory?: () => void;
   onSignOut?: () => Promise<void> | void;
@@ -51,13 +54,15 @@ export function AuthModal({
   onClose,
   user,
   initialTab = 'auth',
+  initialMode = 'login',
+  closeOnAuthSuccess = false,
   onOpenAdminPanel,
   onOpenOrderHistory,
   onSignOut,
   onProfileUpdated,
 }: AuthModalProps) {
   const [activeTab, setActiveTab] = useState<AuthTab>(initialTab);
-  const [mode, setMode] = useState<AuthFormMode>('login');
+  const [mode, setMode] = useState<AuthFormMode>(initialMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -90,7 +95,7 @@ export function AuthModal({
 
   useEffect(() => {
     if (!isOpen) {
-      setMode('login');
+      setMode(initialMode);
       setError(null);
       setResetMessage(null);
       setIsEditingName(false);
@@ -104,40 +109,87 @@ export function AuthModal({
       return;
     }
     setActiveTab(initialTab);
+    setMode(initialMode);
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, initialTab, onClose]);
+  }, [isOpen, initialTab, initialMode, onClose]);
 
   if (!isOpen) return null;
 
   const formatAuthError = (err: unknown): string => {
+    const code =
+      err && typeof err === 'object' && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
     const msg = err instanceof Error ? err.message : 'Authentication failed.';
-    if (msg.includes('invalid-credential') || msg.includes('wrong-password')) {
+
+    if (
+      code === 'auth/invalid-credential' ||
+      code === 'auth/wrong-password' ||
+      msg.includes('invalid-credential') ||
+      msg.includes('wrong-password')
+    ) {
       return 'Incorrect email or password. Please try again.';
     }
-    if (msg.includes('user-not-found')) {
+    if (code === 'auth/user-not-found' || msg.includes('user-not-found')) {
       return 'No account found for this email address.';
     }
-    if (msg.includes('invalid-email')) {
+    if (code === 'auth/invalid-email' || msg.includes('invalid-email')) {
       return 'Please enter a valid email address.';
     }
-    if (msg.includes('email-already-in-use')) {
+    if (
+      code === 'auth/email-already-in-use' ||
+      msg.includes('email-already-in-use')
+    ) {
       return 'An account with this email already exists. Please sign in.';
     }
-    if (msg.includes('weak-password')) {
+    if (code === 'auth/weak-password' || msg.includes('weak-password')) {
       return 'Password must be at least 6 characters.';
     }
-    if (msg.includes('too-many-requests')) {
+    if (code === 'auth/too-many-requests' || msg.includes('too-many-requests')) {
       return 'Too many attempts. Please wait a few minutes and try again.';
     }
-    if (msg.includes('popup-closed-by-user')) {
+    if (
+      code === 'auth/popup-closed-by-user' ||
+      msg.includes('popup-closed-by-user')
+    ) {
       return 'Google sign-in popup was closed before finishing.';
     }
-    if (msg.includes('popup-blocked')) {
-      return 'Popup was blocked by your browser. Please allow popups and try again.';
+    if (
+      code === 'auth/cancelled-popup-request' ||
+      msg.includes('cancelled-popup-request')
+    ) {
+      return 'Google sign-in popup was cancelled. Please try again.';
+    }
+    if (code === 'auth/popup-blocked' || msg.includes('popup-blocked')) {
+      return 'Popup was blocked by your browser. Please allow popups for this site or sign up with Email & Password below.';
+    }
+    if (
+      code === 'auth/unauthorized-domain' ||
+      msg.includes('unauthorized-domain')
+    ) {
+      return `Google Sign-In is not yet authorized for "${window.location.hostname}". Add it in Firebase Console → Authentication → Authorized domains, or sign up with Email & Password below.`;
+    }
+    if (
+      code === 'auth/operation-not-allowed' ||
+      msg.includes('operation-not-allowed')
+    ) {
+      return 'Google Sign-In is not enabled in Firebase Authentication. Please sign up with Email & Password below.';
+    }
+    if (
+      code === 'auth/account-exists-with-different-credential' ||
+      msg.includes('account-exists-with-different-credential')
+    ) {
+      return 'An account already exists with this email using a password. Please sign in with your email and password.';
+    }
+    if (
+      code === 'auth/network-request-failed' ||
+      msg.includes('network-request-failed')
+    ) {
+      return 'Network error while connecting to Google. Please check your connection and try again.';
     }
     return msg.replace('Firebase: ', '');
   };
@@ -150,9 +202,9 @@ export function AuthModal({
     setResetMessage(null);
     setAccountNotice(null);
     setGoogleLoading(true);
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
     try {
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: 'select_account' });
       const cred = await signInWithPopup(auth, provider);
       if (cred.user) {
         const googleProfile = cred.user.providerData.find(
@@ -178,8 +230,35 @@ export function AuthModal({
         onProfileUpdated?.();
       }
       setActiveTab('auth');
+      if (closeOnAuthSuccess) {
+        onClose();
+      }
     } catch (err: unknown) {
-      setError(formatAuthError(err));
+      const code =
+        err && typeof err === 'object' && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      const isTopFrame = (() => {
+        try {
+          return window.self === window.top;
+        } catch {
+          return false;
+        }
+      })();
+      if (
+        isTopFrame &&
+        (code === 'auth/popup-blocked' ||
+          code === 'auth/operation-not-supported-in-this-environment')
+      ) {
+        try {
+          await signInWithRedirect(auth, provider);
+          return;
+        } catch (redirectErr) {
+          setError(formatAuthError(redirectErr));
+        }
+      } else {
+        setError(formatAuthError(err));
+      }
     } finally {
       setGoogleLoading(false);
     }
@@ -237,10 +316,16 @@ export function AuthModal({
         await signInWithEmailAndPassword(auth, trimmedEmail, password);
         setPassword('');
         setActiveTab('auth');
+        if (closeOnAuthSuccess) {
+          onClose();
+        }
       } else {
         await createUserWithEmailAndPassword(auth, trimmedEmail, password);
         setPassword('');
         setActiveTab('auth');
+        if (closeOnAuthSuccess) {
+          onClose();
+        }
       }
     } catch (err: unknown) {
       setError(formatAuthError(err));
@@ -796,7 +881,9 @@ export function AuthModal({
                   <div className="relative flex items-center justify-center">
                     <span className="w-full border-t border-gray-200" />
                     <span className="px-2.5 bg-white text-[11px] font-medium text-gray-400 whitespace-nowrap">
-                      or continue with Gmail
+                      {mode === 'signup'
+                        ? 'or sign up with Google'
+                        : 'or continue with Gmail'}
                     </span>
                     <span className="w-full border-t border-gray-200" />
                   </div>
@@ -830,7 +917,11 @@ export function AuthModal({
                       />
                     </svg>
                     <span>
-                      {googleLoading ? 'Connecting Gmail...' : 'Continue with Google'}
+                      {googleLoading
+                        ? 'Connecting Google...'
+                        : mode === 'signup'
+                          ? 'Sign up with Google'
+                          : 'Continue with Google'}
                     </span>
                   </button>
                 </div>

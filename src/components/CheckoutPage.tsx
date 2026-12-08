@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   BadgePercent,
   CheckCircle2,
+  LogIn,
   Minus,
   Plus,
   ShieldCheck,
@@ -12,6 +13,7 @@ import {
   Tag,
   Trash2,
   Truck,
+  UserPlus,
 } from 'lucide-react';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import {
@@ -41,6 +43,7 @@ interface CheckoutPageProps {
   onClearBag: () => void;
   onBackToStore: () => void;
   onViewOrders: () => void;
+  onRequestAuth: (initialMode?: 'login' | 'signup') => void;
 }
 
 interface PlacedOrderSummary {
@@ -62,6 +65,7 @@ export function CheckoutPage({
   onClearBag,
   onBackToStore,
   onViewOrders,
+  onRequestAuth,
 }: CheckoutPageProps) {
   const [couponInput, setCouponInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState<Coupon | null>(null);
@@ -89,7 +93,12 @@ export function CheckoutPage({
   );
 
   useEffect(() => {
-    if (user?.displayName && !customerName) {
+    if (!user) {
+      setPlacedOrder(null);
+      return;
+    }
+    setOrderError(null);
+    if (user.displayName && !customerName) {
       setCustomerName(user.displayName.trim());
     }
   }, [user, customerName]);
@@ -232,6 +241,14 @@ export function CheckoutPage({
   const handlePlaceOrder = async (e: FormEvent) => {
     e.preventDefault();
     setOrderError(null);
+
+    if (!user || !auth.currentUser) {
+      setOrderError(
+        'Please sign in or create an account to place your order.'
+      );
+      onRequestAuth('login');
+      return;
+    }
 
     if (items.length === 0) {
       setOrderError('Your shopping cart is empty.');
@@ -578,6 +595,38 @@ export function CheckoutPage({
             </p>
           </div>
 
+          {!user && (
+            <div className="bg-[#fdf2fa] border border-[#f2c6ea] rounded-xl p-4 space-y-3">
+              <div>
+                <p className="text-sm font-bold text-[#9f2089]">
+                  Sign In or Create an Account to Order
+                </p>
+                <p className="text-xs text-gray-700 mt-0.5">
+                  You can add dresses to your cart anytime, and sign in or sign
+                  up when you&apos;re ready to place your order.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => onRequestAuth('login')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-bold text-white bg-[#9f2089] hover:bg-[#821970] rounded-md transition-colors cursor-pointer"
+                >
+                  <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Sign In</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onRequestAuth('signup')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-bold text-[#9f2089] bg-white border border-[#9f2089] hover:bg-[#fdf2fa] rounded-md transition-colors cursor-pointer"
+                >
+                  <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Sign Up / Create Account</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           <div>
             <label
               htmlFor="checkout-cust-name"
@@ -767,11 +816,22 @@ export function CheckoutPage({
           <button
             type="submit"
             disabled={submitting}
+            onClick={(e) => {
+              if (!user || !auth.currentUser) {
+                e.preventDefault();
+                setOrderError(
+                  'Please sign in or create an account to place your order.'
+                );
+                onRequestAuth('login');
+              }
+            }}
             className="w-full py-3.5 px-4 min-h-[48px] text-sm sm:text-base font-bold text-white bg-[#9f2089] hover:bg-[#821970] disabled:opacity-60 rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089] focus-visible:ring-offset-2"
           >
             {submitting
               ? 'Placing Order...'
-              : `Place Order · ${formatINR(totalAmount)}`}
+              : !user
+                ? `Sign In / Sign Up to Order · ${formatINR(totalAmount)}`
+                : `Place Order · ${formatINR(totalAmount)}`}
           </button>
         </form>
 

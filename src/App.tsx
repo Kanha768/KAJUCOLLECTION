@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signOut, updateProfile, User } from 'firebase/auth';
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signOut,
+  updateProfile,
+  User,
+} from 'firebase/auth';
 import {
   collection,
   limit,
@@ -114,6 +120,8 @@ function StorefrontApp() {
   const [showSplash, setShowSplash] = useState(true);
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<'login' | 'signup'>('login');
+  const [authCloseOnSuccess, setAuthCloseOnSuccess] = useState(false);
   const [bagOpen, setBagOpen] = useState(false);
   const [wishlistOpen, setWishlistOpen] = useState(false);
   const [quickViewProduct, setQuickViewProduct] = useState<Product | null>(
@@ -270,6 +278,7 @@ function StorefrontApp() {
 
   useEffect(() => {
     testConnection();
+    getRedirectResult(auth).catch(() => {});
     const unsubAuth = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
@@ -1101,7 +1110,11 @@ function StorefrontApp() {
         onSearchChange={setSearchQuery}
         wishlistCount={wishlistItems.length}
         bagCount={bagCount}
-        onOpenAuth={() => setAuthModalOpen(true)}
+        onOpenAuth={() => {
+          setAuthModalMode('login');
+          setAuthCloseOnSuccess(false);
+          setAuthModalOpen(true);
+        }}
         onOpenWishlist={() => setWishlistOpen(true)}
         onOpenBag={() => setBagOpen(true)}
         onLogout={handleGlobalLogout}
@@ -1149,6 +1162,11 @@ function StorefrontApp() {
             onClearBag={() => setBagItems([])}
             onBackToStore={() => handleNavigate('storefront')}
             onViewOrders={() => handleNavigate('orders')}
+            onRequestAuth={(mode = 'login') => {
+              setAuthModalMode(mode);
+              setAuthCloseOnSuccess(true);
+              setAuthModalOpen(true);
+            }}
           />
         ) : currentView === 'orders' ? (
           <section className="max-w-4xl mx-auto px-3 sm:px-6 lg:px-8 py-8 space-y-5">
@@ -1499,9 +1517,14 @@ function StorefrontApp() {
 
       <AuthModal
         isOpen={authModalOpen}
-        onClose={() => setAuthModalOpen(false)}
+        onClose={() => {
+          setAuthModalOpen(false);
+          setAuthCloseOnSuccess(false);
+        }}
         user={user}
         initialTab="auth"
+        initialMode={authModalMode}
+        closeOnAuthSuccess={authCloseOnSuccess}
         onOpenAdminPanel={() => handleNavigate('admin')}
         onOpenOrderHistory={() => handleNavigate('orders')}
         onSignOut={handleGlobalLogout}

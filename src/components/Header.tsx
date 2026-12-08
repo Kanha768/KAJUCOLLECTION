@@ -95,14 +95,27 @@ export function Header({
     <>
       <header className="sticky top-0 z-40 bg-white border-b border-gray-200 shadow-2xs">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-5">
-          {/* Left: Meesho-style Magenta Brand Logo */}
-          <button
-            type="button"
-            onClick={() => onNavigate('storefront')}
-            className="text-base sm:text-2xl font-extrabold tracking-tight text-[#9f2089] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089] rounded-sm"
-          >
-            KAJU COLLECTION
-          </button>
+          {/* Left: Mobile 3-Line Menu Button + Brand Logo */}
+          <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Open menu"
+              aria-expanded={mobileMenuOpen}
+              aria-controls="mobile-menu-drawer"
+              className="md:hidden inline-flex items-center justify-center w-10 h-10 -ml-1.5 text-gray-700 hover:text-[#9f2089] hover:bg-[#fdf2fa] rounded-md transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089]"
+            >
+              <Menu className="w-6 h-6" aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('storefront')}
+              className="text-base sm:text-2xl font-extrabold tracking-tight text-[#9f2089] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089] rounded-sm"
+            >
+              KAJU COLLECTION
+            </button>
+          </div>
 
           {/* Center: Prominent Search Bar (Desktop & Tablet) */}
           <div className="hidden md:flex flex-1 max-w-xl relative">
@@ -130,9 +143,9 @@ export function Header({
             )}
           </div>
 
-          {/* Right: Icon + Label Actions */}
-          <div className="flex items-center gap-0.5 sm:gap-3.5 shrink-0">
-            {/* Desktop/Tablet Admin button (on mobile this lives inside the 3-line menu) */}
+          {/* Right: Mobile shows ONLY Login + Cart; Desktop/Tablet shows Admin + Login + Wishlist + Cart */}
+          <div className="flex items-center gap-1 sm:gap-3.5 shrink-0">
+            {/* Desktop/Tablet Admin button (on mobile this lives inside the left 3-line menu) */}
             {isAdmin && (
               <button
                 type="button"
@@ -152,7 +165,7 @@ export function Header({
               </button>
             )}
 
-            {/* Profile / Login or Account Window */}
+            {/* Profile / Login Button */}
             <button
               type="button"
               onClick={onOpenAuth}
@@ -161,7 +174,7 @@ export function Header({
                   ? `${userDisplayName}${user.email ? ` (${user.email})` : ''}`
                   : 'Profile, Login & Order History'
               }
-              className="flex flex-col items-center justify-center px-1.5 sm:px-2 py-1 text-gray-700 hover:text-[#9f2089] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089]"
+              className="flex flex-col items-center justify-center px-2 py-1 text-gray-700 hover:text-[#9f2089] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089]"
             >
               {user ? (
                 userPhotoUrl && !headerDpFailed ? (
@@ -188,11 +201,12 @@ export function Header({
               </span>
             </button>
 
+            {/* Desktop/Tablet Wishlist Button (on mobile this lives inside the left 3-line menu) */}
             <button
               type="button"
               onClick={onOpenWishlist}
               aria-label={`Open wishlist, ${wishlistCount} saved items`}
-              className="relative flex flex-col items-center justify-center px-1.5 sm:px-2 py-1 text-gray-700 hover:text-[#9f2089] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089]"
+              className="hidden md:flex relative flex-col items-center justify-center px-2 py-1 text-gray-700 hover:text-[#9f2089] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089]"
             >
               <span className="relative">
                 <Heart className="w-5 h-5" aria-hidden="true" />
@@ -202,16 +216,17 @@ export function Header({
                   </span>
                 )}
               </span>
-              <span className="text-[10px] sm:text-[11px] font-medium leading-tight mt-0.5">
+              <span className="text-[11px] font-medium leading-tight mt-0.5">
                 Wishlist
               </span>
             </button>
 
+            {/* Cart Button */}
             <button
               type="button"
               onClick={onOpenBag}
               aria-label={`Open cart, ${bagCount} items`}
-              className="relative flex flex-col items-center justify-center px-1.5 sm:px-2 py-1 text-gray-700 hover:text-[#9f2089] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089]"
+              className="relative flex flex-col items-center justify-center px-2 py-1 text-gray-700 hover:text-[#9f2089] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089]"
             >
               <span className="relative">
                 <ShoppingCart className="w-5 h-5" aria-hidden="true" />
@@ -223,21 +238,6 @@ export function Header({
               </span>
               <span className="text-[10px] sm:text-[11px] font-medium leading-tight mt-0.5">
                 CART
-              </span>
-            </button>
-
-            {/* Mobile 3-Line Menu Button */}
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              aria-label="Open menu"
-              aria-expanded={mobileMenuOpen}
-              aria-controls="mobile-menu-drawer"
-              className="md:hidden flex flex-col items-center justify-center px-1.5 py-1 text-gray-700 hover:text-[#9f2089] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089]"
-            >
-              <Menu className="w-5 h-5" aria-hidden="true" />
-              <span className="text-[10px] font-medium leading-tight mt-0.5">
-                Menu
               </span>
             </button>
           </div>
@@ -272,19 +272,19 @@ export function Header({
         </div>
       </header>
 
-      {/* Mobile 3-Line Drawer Menu */}
+      {/* Mobile Left-Side 3-Line Drawer Menu */}
       {mobileMenuOpen && (
         <div
           id="mobile-menu-drawer"
           role="dialog"
           aria-modal="true"
-          aria-label="Mobile menu"
-          className="md:hidden fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-xs"
+          aria-label="Mobile navigation menu"
+          className="md:hidden fixed inset-0 z-50 flex justify-start bg-black/45 backdrop-blur-xs"
           onClick={() => setMobileMenuOpen(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[290px] h-full bg-white shadow-2xl flex flex-col justify-between pb-[env(safe-area-inset-bottom)]"
+            className="w-full max-w-[295px] h-full bg-white shadow-2xl flex flex-col justify-between pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
           >
             <div className="overflow-y-auto">
               {/* Drawer Header */}
@@ -377,12 +377,31 @@ export function Header({
                   type="button"
                   onClick={() => {
                     setMobileMenuOpen(false);
+                    onOpenWishlist();
+                  }}
+                  className="w-full px-4 py-3.5 min-h-[48px] flex items-center justify-between gap-3 text-left text-sm font-semibold text-gray-800 hover:bg-gray-50 transition-colors cursor-pointer"
+                >
+                  <span className="flex items-center gap-3">
+                    <Heart className="w-5 h-5 text-[#9f2089] shrink-0" aria-hidden="true" />
+                    <span>Saved Wishlist</span>
+                  </span>
+                  {wishlistCount > 0 && (
+                    <span className="text-xs font-bold text-[#9f2089] tabular-nums">
+                      {wishlistCount}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
                     onOpenAuth();
                   }}
                   className="w-full px-4 py-3.5 min-h-[48px] flex items-center gap-3 text-left text-sm font-semibold text-gray-800 hover:bg-gray-50 transition-colors cursor-pointer"
                 >
                   <UserIcon className="w-5 h-5 text-[#9f2089] shrink-0" aria-hidden="true" />
-                  <span>{user ? 'My Account' : 'Sign In'}</span>
+                  <span>{user ? 'My Account' : 'Sign In / Sign Up'}</span>
                 </button>
 
                 {isAdmin && (
