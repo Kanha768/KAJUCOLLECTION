@@ -5,6 +5,7 @@ import {
   EmailAuthProvider,
   GoogleAuthProvider,
   reauthenticateWithCredential,
+  sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
@@ -30,6 +31,8 @@ import {
   getUserDisplayName,
   getUserInitials,
   getUserPhotoUrl,
+  sanitizePlainText,
+  validateStrongPassword,
 } from '../utils/format';
 import { OrderHistoryList } from './OrderHistoryList';
 
@@ -84,6 +87,29 @@ export function AuthModal({
   const [deleteLoading, setDeleteLoading] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [accountNotice, setAccountNotice] = useState<string | null>(null);
+
+  const [failedAttempts, setFailedAttempts] = useState(0);
+  const [lockoutUntil, setLockoutUntil] = useState<number>(0);
+  const [lockoutSeconds, setLockoutSeconds] = useState<number>(0);
+
+  useEffect(() => {
+    if (lockoutUntil <= Date.now()) {
+      setLockoutSeconds(0);
+      return;
+    }
+    const updateCountdown = () => {
+      const remaining = Math.ceil((lockoutUntil - Date.now()) / 1000);
+      if (remaining <= 0) {
+        setLockoutSeconds(0);
+        setLockoutUntil(0);
+      } else {
+        setLockoutSeconds(remaining);
+      }
+    };
+    updateCountdown();
+    const timer = window.setInterval(updateCountdown, 1000);
+    return () => window.clearInterval(timer);
+  }, [lockoutUntil]);
 
   useEffect(() => {
     setNameOverride(null);
@@ -267,9 +293,9 @@ export function AuthModal({
   const handleSaveName = async (e: FormEvent) => {
     e.preventDefault();
     if (!user) return;
-    const trimmed = nameInput.trim();
+    const trimmed = sanitizePlainText(nameInput, 50);
     if (trimmed.length < 2) {
-      setNameError('Name must be at least 2 characters.');
+      setNameError('Name must be at least 2 valid characters.');
       return;
     }
     setNameError(null);
@@ -294,15 +320,30 @@ export function AuthModal({
     setResetMessage(null);
     setAccountNotice(null);
 
-    const trimmedEmail = email.trim();
-    if (!trimmedEmail) {
-      setError('Please enter your email address.');
+    if (lockoutUntil > Date.now()) {
+      setError(
+        `Too many failed attempts. For your security, please wait ${Math.max(1, Math.ceil((lockoutUntil - Date.now()) / 1000))} seconds before trying again.`
+      );
+      return;
+    }
+
+    const trimmedEmail = email.trim().toLowerCase();
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setError('Please enter a valid email address.');
       return;
     }
 
     if (mode !== 'reset' && !password) {
       setError('Please enter both your email address and password.');
       return;
+    }
+
+    if (mode === 'signup') {
+      const strengthError = validateStrongPassword(password);
+      if (strengthError) {
+        setError(strengthError);
+        return;
+      }
     }
 
     setLoading(true);
@@ -314,13 +355,24 @@ export function AuthModal({
         );
       } else if (mode === 'login') {
         await signInWithEmailAndPassword(auth, trimmedEmail, password);
+        setFailedAttempts(0);
+        setLockoutUntil(0);
         setPassword('');
         setActiveTab('auth');
         if (closeOnAuthSuccess) {
           onClose();
         }
       } else {
-        await createUserWithEmailAndPassword(auth, trimmedEmail, password);
+        const cred = await createUserWithEmailAndPassword(
+          auth,
+          trimmedEmail,
+          password
+        );
+        setFailedAttempts(0);
+        setLockoutUntil(0);
+        if (cred.user) {
+          sendEmailVerification(cred.user).catch(() => {});
+        }
         setPassword('');
         setActiveTab('auth');
         if (closeOnAuthSuccess) {
@@ -328,6 +380,19 @@ export function AuthModal({
         }
       }
     } catch (err: unknown) {
+      if (mode === 'login') {
+        const nextAttempts = failedAttempts + 1;
+        setFailedAttempts(nextAttempts);
+        if (nextAttempts >= 5) {
+          setLockoutUntil(Date.now() + 30000);
+          setFailedAttempts(0);
+          setError(
+            'Too many failed login attempts. Account sign-in is paused for 30 seconds for security.'
+          );
+          setLoading(false);
+          return;
+        }
+      }
       setError(formatAuthError(err));
     } finally {
       setLoading(false);
@@ -382,10 +447,12 @@ export function AuthModal({
         await reauthenticateWithCredential(user, credential);
       }
 
+      const deletedUid = user.uid;
       await deleteUser(user);
 
       try {
         window.localStorage.removeItem('kaju_collection_local_orders_v1');
+        window.localStorage.removeItem(`kaju_seen_order_updates_${deletedUid}`);
         window.dispatchEvent(new Event('kaju-orders-updated'));
       } catch {
         // Ignore storage cleanup errors
@@ -833,12 +900,22 @@ export function AuthModal({
                         mode === 'login' ? 'current-password' : 'new-password'
                       }
                       required
-                      minLength={6}
+                      minLength={mode === 'signup' ? 8 : 6}
+                      maxLength={128}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Enter your password"
+                      placeholder={
+                        mode === 'signup'
+                          ? 'Min 8 chars (A-Z, a-z, 0-9)'
+                          : 'Enter your password'
+                      }
                       className="w-full px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-300 rounded-md text-gray-900 placeholder:text-gray-400 focus:outline-none focus:bg-white focus:border-[#9f2089] focus:ring-1 focus:ring-[#9f2089]"
                     />
+                    {mode === 'signup' && (
+                      <p className="text-[11px] text-gray-500 mt-1">
+                        Use at least 8 characters with uppercase, lowercase, and a number.
+                      </p>
+                    )}
                   </div>
                 )}
 
@@ -863,16 +940,18 @@ export function AuthModal({
 
                 <button
                   type="submit"
-                  disabled={loading || googleLoading}
+                  disabled={loading || googleLoading || lockoutSeconds > 0}
                   className="w-full py-2.5 px-4 min-h-[44px] text-sm font-semibold text-white bg-[#9f2089] hover:bg-[#821970] disabled:opacity-60 rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089] focus-visible:ring-offset-2"
                 >
-                  {loading
-                    ? 'Please wait...'
-                    : mode === 'login'
-                      ? 'Sign In'
-                      : mode === 'signup'
-                        ? 'Create Account'
-                        : 'Send Reset Link'}
+                  {lockoutSeconds > 0
+                    ? `Wait ${lockoutSeconds}s...`
+                    : loading
+                      ? 'Please wait...'
+                      : mode === 'login'
+                        ? 'Sign In'
+                        : mode === 'signup'
+                          ? 'Create Account'
+                          : 'Send Reset Link'}
                 </button>
               </form>
 

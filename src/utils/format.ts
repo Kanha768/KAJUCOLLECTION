@@ -19,31 +19,73 @@ export function calculateDiscountPercent(
   return Math.round(((originalPrice - offerPrice) / originalPrice) * 100);
 }
 
+const SAFE_RASTER_DATA_URI_RE =
+  /^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=]+$/i;
+
+function isPrivateOrLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '[::1]' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const [, a, b] = ipv4Match.map(Number);
+    if (
+      a === 127 ||
+      a === 10 ||
+      a === 0 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function isSafeImageUrl(url: string | undefined | null): boolean {
   if (!url) return false;
   const trimmed = url.trim();
-  return (
-    trimmed.startsWith('https://') ||
-    trimmed.startsWith('http://') ||
-    trimmed.startsWith('/src/assets/') ||
-    trimmed.startsWith('data:image/')
-  );
+  if (!trimmed || trimmed.length > 500000 || /[\r\n\0]/.test(trimmed)) {
+    return false;
+  }
+  if (trimmed.startsWith('/src/assets/')) {
+    return !trimmed.includes('..') && !/\s/.test(trimmed);
+  }
+  if (SAFE_RASTER_DATA_URI_RE.test(trimmed)) {
+    return true;
+  }
+  return parseStrictWebUrl(trimmed) !== null;
 }
 
 function parseStrictWebUrl(raw: string | undefined | null): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
-  if (!trimmed || /\s/.test(trimmed)) return null;
+  if (!trimmed || trimmed.length > 2048 || /[\s\0]/.test(trimmed)) {
+    return null;
+  }
   if (!/^https?:\/\//i.test(trimmed)) return null;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return null;
     }
+    // Reject URLs containing embedded username/password credentials (phishing vector)
+    if (parsed.username || parsed.password) {
+      return null;
+    }
     const host = parsed.hostname.toLowerCase();
     if (
       !host ||
-      host === 'localhost' ||
+      isPrivateOrLoopbackHost(host) ||
       host.startsWith('.') ||
       host.endsWith('.') ||
       host.includes('..')
@@ -76,6 +118,23 @@ export function isSafeHttpUrl(url: string | undefined | null): boolean {
 
 export function normalizeTrackingUrl(raw: string): string | null {
   return parseStrictWebUrl(raw);
+}
+
+export function sanitizePlainText(raw: string, maxLength = 200): string {
+  return raw
+    .replace(/[\u0000-\u001F\u007F<>]/g, '')
+    .trim()
+    .slice(0, maxLength);
+}
+
+export function validateStrongPassword(password: string): string | null {
+  if (password.length < 8) {
+    return 'Password must be at least 8 characters long.';
+  }
+  if (!/[a-z]/.test(password) || !/[A-Z]/.test(password) || !/[0-9]/.test(password)) {
+    return 'Password must include uppercase, lowercase letters, and at least one number.';
+  }
+  return null;
 }
 
 export function getCustomerDeliveryMessage(

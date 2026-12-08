@@ -10,12 +10,14 @@ import {
   collection,
   limit,
   onSnapshot,
+  orderBy,
   query,
   where,
 } from 'firebase/firestore';
 import {
   AlertCircle,
   Bell,
+  BellRing,
   CheckCircle2,
   ExternalLink,
   Mail,
@@ -63,11 +65,16 @@ import {
   SortOption,
 } from './types';
 import {
+  formatINR,
   formatOrderDisplayId,
   getCustomerDeliveryMessage,
   isProductOutOfStock,
   isSafeHttpUrl,
 } from './utils/format';
+import {
+  triggerAdminNewOrderAlert,
+  unlockAdminAudio,
+} from './utils/adminAlerts';
 
 const BAG_STORAGE_KEY = 'kaju_collection_bag_v1';
 const WISHLIST_STORAGE_KEY = 'kaju_collection_wishlist_v1';
@@ -80,6 +87,16 @@ interface WebsiteOrderNotification {
   status: OrderStatus;
   message: string;
   trackingUrl?: string;
+  timestamp: number;
+}
+
+interface AdminNewOrderAlert {
+  id: string;
+  orderId: string;
+  customerName: string;
+  totalAmount: number;
+  itemCount: number;
+  paymentMode: string;
   timestamp: number;
 }
 
@@ -155,7 +172,24 @@ function StorefrontApp() {
       const saved = window.localStorage.getItem(BAG_STORAGE_KEY);
       if (!saved) return [];
       const parsed = JSON.parse(saved);
-      return Array.isArray(parsed) ? parsed : [];
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .filter(
+          (item): item is CartItem =>
+            Boolean(item) &&
+            typeof item.key === 'string' &&
+            Boolean(item.product) &&
+            typeof item.product.id === 'string' &&
+            (['S', 'M', 'L', 'XL'] as string[]).includes(String(item.size)) &&
+            typeof item.quantity === 'number' &&
+            Number.isFinite(item.quantity) &&
+            item.quantity >= 1
+        )
+        .map((item) => ({
+          ...item,
+          quantity: Math.min(20, Math.max(1, Math.floor(item.quantity))),
+        }))
+        .slice(0, 50);
     } catch {
       return [];
     }
@@ -166,7 +200,9 @@ function StorefrontApp() {
       const saved = window.localStorage.getItem(WISHLIST_STORAGE_KEY);
       if (!saved) return [];
       const parsed = JSON.parse(saved);
-      return Array.isArray(parsed) ? parsed : [];
+      return Array.isArray(parsed)
+        ? parsed.filter((p) => p && typeof p.id === 'string').slice(0, 100)
+        : [];
     } catch {
       return [];
     }
@@ -177,10 +213,20 @@ function StorefrontApp() {
   >([]);
   const cloudOrdersRef = useRef<Order[]>([]);
 
+  const [adminOrderAlerts, setAdminOrderAlerts] = useState<
+    AdminNewOrderAlert[]
+  >([]);
+  const knownAdminOrderIdsRef = useRef<Set<string>>(new Set());
+  const adminOrdersInitializedRef = useRef<boolean>(false);
+
   const adminStatus = isAdminUser(user);
 
   const dismissOrderNotification = useCallback((id: string) => {
     setOrderNotifications((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const dismissAdminOrderAlert = useCallback((id: string) => {
+    setAdminOrderAlerts((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
   useEffect(() => {
@@ -208,14 +254,28 @@ function StorefrontApp() {
       window.sessionStorage.setItem(STRICT_LOGOUT_KEY, '1');
       window.localStorage.removeItem(BAG_STORAGE_KEY);
       window.localStorage.removeItem(WISHLIST_STORAGE_KEY);
+      window.localStorage.removeItem(LOCAL_ORDERS_KEY);
+      const keysToClear: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const k = window.localStorage.key(i);
+        if (k && k.startsWith('kaju_seen_order_updates_')) {
+          keysToClear.push(k);
+        }
+      }
+      for (const k of keysToClear) {
+        window.localStorage.removeItem(k);
+      }
     } catch {
       // Ignore storage errors
     }
 
     cloudOrdersRef.current = [];
+    knownAdminOrderIdsRef.current.clear();
+    adminOrdersInitializedRef.current = false;
     setBagItems([]);
     setWishlistItems([]);
     setOrderNotifications([]);
+    setAdminOrderAlerts([]);
     setAuthModalOpen(false);
     setBagOpen(false);
     setWishlistOpen(false);
@@ -407,6 +467,20 @@ function StorefrontApp() {
       window.removeEventListener('pageshow', handlePageShow);
     };
   }, [applyStrictLoggedOutCleanup]);
+
+  // Enforce protected route access once Firebase auth state settles
+  useEffect(() => {
+    if (!authReady) return;
+    if (currentView === 'orders' && !user) {
+      setCurrentView('storefront');
+      const cleanUrl = window.location.pathname + window.location.search;
+      try {
+        window.history.replaceState({ view: 'storefront' }, '', cleanUrl);
+      } catch {
+        window.location.hash = '';
+      }
+    }
+  }, [authReady, user, currentView]);
 
   // Watch customer order delivery history updates (real-time + 30s check) and send website notifications
   useEffect(() => {
@@ -675,6 +749,120 @@ function StorefrontApp() {
     };
   }, [user?.uid]);
 
+  // Unlock browser AudioContext on interaction when verified Admin is signed in
+  useEffect(() => {
+    if (!authReady || !adminStatus) return;
+    const handleUnlock = () => {
+      unlockAdminAudio();
+    };
+    window.addEventListener('pointerdown', handleUnlock, { passive: true });
+    window.addEventListener('keydown', handleUnlock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleUnlock);
+      window.removeEventListener('keydown', handleUnlock);
+    };
+  }, [authReady, adminStatus]);
+
+  // Real-time incoming order alert (unique boutique chime + vibration + popup) for verified Admin
+  useEffect(() => {
+    if (!authReady || !adminStatus) {
+      knownAdminOrderIdsRef.current.clear();
+      adminOrdersInitializedRef.current = false;
+      setAdminOrderAlerts([]);
+      return;
+    }
+
+    const adminOrdersQuery = query(
+      collection(db, 'orders'),
+      orderBy('createdAt', 'desc'),
+      limit(25)
+    );
+
+    const unsub = onSnapshot(
+      adminOrdersQuery,
+      (snap) => {
+        if (!adminOrdersInitializedRef.current) {
+          knownAdminOrderIdsRef.current = new Set(snap.docs.map((d) => d.id));
+          adminOrdersInitializedRef.current = true;
+          return;
+        }
+
+        const newAlerts: AdminNewOrderAlert[] = [];
+        for (const change of snap.docChanges()) {
+          if (change.type !== 'added') continue;
+          const orderId = change.doc.id;
+          if (knownAdminOrderIdsRef.current.has(orderId)) continue;
+
+          knownAdminOrderIdsRef.current.add(orderId);
+          const data = change.doc.data();
+          const customerName = String(data.customerName || 'Customer').trim();
+          const totalAmount = Number(data.totalAmount) || 0;
+          const itemCount = Array.isArray(data.items)
+            ? data.items.reduce(
+                (sum, item) => sum + (Number(item?.quantity) || 1),
+                0
+              )
+            : 1;
+          const paymentMode = String(data.paymentMode || 'Cash on Delivery');
+
+          newAlerts.push({
+            id: `admin-order-${orderId}-${Date.now()}`,
+            orderId,
+            customerName,
+            totalAmount,
+            itemCount: Math.max(1, itemCount),
+            paymentMode,
+            timestamp: Date.now(),
+          });
+        }
+
+        if (newAlerts.length > 0) {
+          setAdminOrderAlerts((prev) => [...newAlerts, ...prev].slice(0, 5));
+
+          for (const alert of newAlerts) {
+            window.setTimeout(() => {
+              setAdminOrderAlerts((prev) =>
+                prev.filter((item) => item.id !== alert.id)
+              );
+            }, 45000);
+          }
+
+          void triggerAdminNewOrderAlert();
+
+          if (
+            typeof window !== 'undefined' &&
+            'Notification' in window &&
+            window.Notification.permission === 'granted'
+          ) {
+            const latest = newAlerts[0];
+            try {
+              const browserNotif = new window.Notification(
+                'KAJU COLLECTION · New Order Received!',
+                {
+                  body: `Order #${formatOrderDisplayId(latest.orderId)} from ${latest.customerName} · ${formatINR(latest.totalAmount)} (${latest.paymentMode})`,
+                  icon: '/favicon.svg',
+                  tag: `kaju-order-${latest.orderId}`,
+                }
+              );
+              browserNotif.onclick = () => {
+                window.focus();
+                setCurrentView('admin');
+                browserNotif.close();
+              };
+            } catch {
+              // Ignore browser Notification constructor errors on restricted platforms
+            }
+          }
+        }
+      },
+      () => {
+        // Ignore listener errors silently
+      }
+    );
+
+    return () => unsub();
+  }, [authReady, adminStatus]);
+
   // Subscribe to active banners (where active == true)
   useEffect(() => {
     const activeBannersQuery = query(
@@ -914,6 +1102,15 @@ function StorefrontApp() {
     [wishlistItems, products]
   );
 
+  // Keep cart prices and metadata synchronized with authoritative Firestore catalog
+  const liveBagItems = useMemo(() => {
+    if (products.length === 0) return bagItems;
+    return bagItems.map((item) => {
+      const liveProd = products.find((p) => p.id === item.product.id);
+      return liveProd ? { ...item, product: liveProd } : item;
+    });
+  }, [bagItems, products]);
+
   const liveQuickViewProduct = useMemo(
     () =>
       quickViewProduct
@@ -929,8 +1126,8 @@ function StorefrontApp() {
   );
 
   const bagCount = useMemo(
-    () => bagItems.reduce((sum, item) => sum + item.quantity, 0),
-    [bagItems]
+    () => liveBagItems.reduce((sum, item) => sum + item.quantity, 0),
+    [liveBagItems]
   );
 
   const clearStrictLogoutForGuestAction = () => {
@@ -1154,7 +1351,7 @@ function StorefrontApp() {
         ) : currentView === 'checkout' ? (
           <CheckoutPage
             user={user}
-            items={bagItems}
+            items={liveBagItems}
             products={products}
             coupons={coupons}
             onUpdateQuantity={handleUpdateQuantity}
@@ -1553,7 +1750,7 @@ function StorefrontApp() {
       <ShoppingBagDrawer
         isOpen={bagOpen}
         onClose={() => setBagOpen(false)}
-        items={bagItems}
+        items={liveBagItems}
         onUpdateQuantity={handleUpdateQuantity}
         onRemoveItem={handleRemoveItem}
         onProceedToCheckout={() => {
@@ -1574,13 +1771,75 @@ function StorefrontApp() {
         onClose={() => setActivePolicy(null)}
       />
 
-      {/* Website Delivery History Notifications */}
-      {orderNotifications.length > 0 && (
+      {/* Live Notifications (Admin Incoming Orders + Customer Delivery Updates) */}
+      {(adminOrderAlerts.length > 0 || orderNotifications.length > 0) && (
         <aside
-          aria-live="polite"
-          aria-label="Order delivery notifications"
+          aria-live="assertive"
+          aria-label="Order notifications"
           className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-4 z-50 w-[calc(100vw-2rem)] max-w-sm space-y-2.5"
         >
+          {adminOrderAlerts.map((alert) => (
+            <div
+              key={alert.id}
+              role="alert"
+              className="bg-white rounded-xl shadow-xl border-2 border-[#9f2089] p-4 space-y-2.5"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-8 h-8 rounded-full bg-[#fdf2fa] text-[#9f2089] flex items-center justify-center shrink-0 animate-pulse">
+                    <BellRing className="w-4 h-4" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#9f2089]">
+                      New Order Received
+                    </p>
+                    <p className="text-xs font-extrabold text-gray-900 truncate">
+                      Order #{formatOrderDisplayId(alert.orderId)} ·{' '}
+                      {formatINR(alert.totalAmount)}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => dismissAdminOrderAlert(alert.id)}
+                  aria-label="Dismiss new order alert"
+                  className="p-1 text-gray-400 hover:text-gray-700 rounded cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+
+              <p className="text-xs text-gray-700 leading-relaxed">
+                <span className="font-semibold text-gray-900">
+                  {alert.customerName}
+                </span>{' '}
+                placed an order for {alert.itemCount}{' '}
+                {alert.itemCount === 1 ? 'item' : 'items'} ({alert.paymentMode}
+                ).
+              </p>
+
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    dismissAdminOrderAlert(alert.id);
+                    handleNavigate('admin');
+                  }}
+                  className="px-3.5 py-1.5 text-xs font-bold text-white bg-[#9f2089] hover:bg-[#821970] rounded-md transition-colors cursor-pointer"
+                >
+                  Open Orders
+                </button>
+                <button
+                  type="button"
+                  onClick={() => dismissAdminOrderAlert(alert.id)}
+                  className="px-3 py-1.5 text-xs font-semibold text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-md transition-colors cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          ))}
+
           {orderNotifications.map((notif) => {
             const isRejected = notif.status === 'Rejected';
             const isShipped = notif.status === 'Shipped';

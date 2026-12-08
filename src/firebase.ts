@@ -19,7 +19,22 @@ export const auth = getAuth(app);
 export const db = getFirestore(app);
 
 export function isAdminUser(user: User | null | undefined): boolean {
-  return Boolean(user?.email && user.email.trim().toLowerCase() === ADMIN_EMAIL);
+  return Boolean(
+    user &&
+      !user.isAnonymous &&
+      user.emailVerified &&
+      user.email &&
+      user.email.trim().toLowerCase() === ADMIN_EMAIL
+  );
+}
+
+export function isUnverifiedAdminEmail(user: User | null | undefined): boolean {
+  return Boolean(
+    user &&
+      !user.emailVerified &&
+      user.email &&
+      user.email.trim().toLowerCase() === ADMIN_EMAIL
+  );
 }
 
 export enum OperationType {

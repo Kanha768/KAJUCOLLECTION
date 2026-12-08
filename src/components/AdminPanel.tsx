@@ -1,7 +1,10 @@
 import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react';
 import {
+  GoogleAuthProvider,
+  sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
+  signInWithPopup,
   signOut,
   User,
 } from 'firebase/auth';
@@ -19,6 +22,8 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import {
+  Bell,
+  BellRing,
   CheckCircle2,
   Clock,
   Download,
@@ -38,6 +43,8 @@ import {
   Trash2,
   Truck,
   Upload,
+  Volume2,
+  VolumeX,
   X,
   XCircle,
 } from 'lucide-react';
@@ -47,6 +54,7 @@ import {
   buildFirestoreErrorInfo,
   db,
   isAdminUser,
+  isUnverifiedAdminEmail,
   OperationType,
 } from '../firebase';
 import {
@@ -71,12 +79,20 @@ import {
   getProductImages,
   isProductOutOfStock,
   isSafeHttpUrl,
+  isSafeImageUrl,
   normalizeTrackingUrl,
+  sanitizePlainText,
 } from '../utils/format';
 import {
   downloadShippingLabelPdf,
   downloadTaxInvoicePdf,
 } from '../utils/pdfDocuments';
+import {
+  getAdminAlertEnabled,
+  setAdminAlertEnabled,
+  triggerAdminNewOrderAlert,
+  unlockAdminAudio,
+} from '../utils/adminAlerts';
 import { ResilientImage } from './ResilientImage';
 
 type AdminSection = 'orders' | 'edit_store';
@@ -114,6 +130,43 @@ export function AdminPanel({
   const [loginLoading, setLoginLoading] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [resetEmailSent, setResetEmailSent] = useState<string | null>(null);
+  const [adminFailedAttempts, setAdminFailedAttempts] = useState(0);
+  const [adminLockoutUntil, setAdminLockoutUntil] = useState<number>(0);
+  const [adminLockoutSeconds, setAdminLockoutSeconds] = useState<number>(0);
+  const [verificationBusy, setVerificationBusy] = useState(false);
+  const [verificationMessage, setVerificationMessage] = useState<string | null>(
+    null
+  );
+  const [alertSoundEnabled, setAlertSoundEnabled] = useState<boolean>(() =>
+    getAdminAlertEnabled()
+  );
+  const [notifPermission, setNotifPermission] = useState<
+    NotificationPermission | 'unsupported'
+  >(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      return 'unsupported';
+    }
+    return window.Notification.permission;
+  });
+
+  useEffect(() => {
+    if (adminLockoutUntil <= Date.now()) {
+      setAdminLockoutSeconds(0);
+      return;
+    }
+    const tick = () => {
+      const remaining = Math.ceil((adminLockoutUntil - Date.now()) / 1000);
+      if (remaining <= 0) {
+        setAdminLockoutSeconds(0);
+        setAdminLockoutUntil(0);
+      } else {
+        setAdminLockoutSeconds(remaining);
+      }
+    };
+    tick();
+    const interval = window.setInterval(tick, 1000);
+    return () => window.clearInterval(interval);
+  }, [adminLockoutUntil]);
 
   // Section 1: Add / Edit Category
   const [editingCategoryId, setEditingCategoryId] = useState<string | null>(
@@ -335,12 +388,58 @@ export function AdminPanel({
     e.preventDefault();
     setLoginError(null);
     setResetEmailSent(null);
+
+    if (adminLockoutUntil > Date.now()) {
+      setLoginError(
+        `Too many failed attempts. Please wait ${Math.max(1, Math.ceil((adminLockoutUntil - Date.now()) / 1000))}s before trying again.`
+      );
+      return;
+    }
+
+    const normalizedEmail = loginEmail.trim().toLowerCase();
+    if (normalizedEmail !== ADMIN_EMAIL) {
+      setLoginError(
+        `Only the authorized administrator account (${ADMIN_EMAIL}) can sign in here.`
+      );
+      return;
+    }
+
     setLoginLoading(true);
     try {
-      await signInWithEmailAndPassword(auth, loginEmail.trim(), loginPassword);
+      await signInWithEmailAndPassword(auth, normalizedEmail, loginPassword);
+      setAdminFailedAttempts(0);
+      setAdminLockoutUntil(0);
       setLoginPassword('');
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Sign-in failed.';
+      const nextFails = adminFailedAttempts + 1;
+      setAdminFailedAttempts(nextFails);
+      if (nextFails >= 5) {
+        setAdminLockoutUntil(Date.now() + 30000);
+        setAdminFailedAttempts(0);
+        setLoginError(
+          'Too many failed administrator login attempts. Locked for 30 seconds.'
+        );
+      } else {
+        const msg = err instanceof Error ? err.message : 'Sign-in failed.';
+        setLoginError(msg.replace('Firebase: ', ''));
+      }
+    } finally {
+      setLoginLoading(false);
+    }
+  };
+
+  const handleAdminGoogleSignIn = async () => {
+    setLoginError(null);
+    setResetEmailSent(null);
+    setLoginLoading(true);
+    try {
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      await signInWithPopup(auth, provider);
+      setAdminFailedAttempts(0);
+      setAdminLockoutUntil(0);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
       setLoginError(msg.replace('Firebase: ', ''));
     } finally {
       setLoginLoading(false);
@@ -350,9 +449,9 @@ export function AdminPanel({
   const handleAdminForgotPassword = async () => {
     setLoginError(null);
     setResetEmailSent(null);
-    const email = loginEmail.trim();
-    if (!email) {
-      setLoginError('Please enter your administrator email address first.');
+    const email = loginEmail.trim().toLowerCase();
+    if (!email || email !== ADMIN_EMAIL) {
+      setLoginError(`Enter ${ADMIN_EMAIL} to reset the administrator password.`);
       return;
     }
     setLoginLoading(true);
@@ -407,12 +506,19 @@ export function AdminPanel({
 
   const handleSaveCategory = async (e: FormEvent) => {
     e.preventDefault();
-    const name = catName.trim();
+    const name = sanitizePlainText(catName, 80);
     const imageUrl = catImageUrl.trim();
     if (!name || !imageUrl) {
       showFeedback(
         'error',
         'Please enter a category name and add a category image (URL or upload).'
+      );
+      return;
+    }
+    if (!isSafeImageUrl(imageUrl)) {
+      showFeedback(
+        'error',
+        'Please provide a valid HTTPS/HTTP image URL or upload a PNG/JPG/WebP image.'
       );
       return;
     }
@@ -543,17 +649,18 @@ export function AdminPanel({
 
   const handleSaveBanner = async (e: FormEvent) => {
     e.preventDefault();
-    const title = bannerTitle.trim();
+    const title = sanitizePlainText(bannerTitle, 150);
     const pendingUrl = bannerImageUrl.trim();
-    const finalImages =
+    const finalImages = (
       pendingUrl && bannerImages.length < 4
         ? [...bannerImages, pendingUrl].slice(0, 4)
-        : bannerImages.slice(0, 4);
+        : bannerImages.slice(0, 4)
+    ).filter((img) => isSafeImageUrl(img));
 
     if (!title || finalImages.length === 0) {
       showFeedback(
         'error',
-        'Please enter a banner title and add at least 1 banner image.'
+        'Please enter a banner title and add at least 1 valid banner image.'
       );
       return;
     }
@@ -730,24 +837,26 @@ export function AdminPanel({
 
   const handleSaveProduct = async (e: FormEvent) => {
     e.preventDefault();
-    const title = prodTitle.trim();
-    const category = prodCategory.trim();
+    const title = sanitizePlainText(prodTitle, 160);
+    const category = sanitizePlainText(prodCategory, 80);
     const pendingUrl = prodImageUrl.trim();
     const finalImages = [
       ...prodImages,
       ...(pendingUrl && prodImages.length < 4 ? [pendingUrl] : []),
-    ].slice(0, 4);
+    ]
+      .slice(0, 4)
+      .filter((img) => isSafeImageUrl(img));
 
-    const fabric = prodFabric.trim();
-    const description = prodDescription.trim();
-    const originalPrice = Number(prodOriginalPrice);
-    const offerPrice = Number(prodOfferPrice);
+    const fabric = sanitizePlainText(prodFabric, 160);
+    const description = sanitizePlainText(prodDescription, 1200);
+    const originalPrice = Math.round(Number(prodOriginalPrice));
+    const offerPrice = Math.round(Number(prodOfferPrice));
     const rating = Math.min(5, Math.max(0, Number(prodRating) || 4.5));
 
     if (!title || !category || finalImages.length === 0) {
       showFeedback(
         'error',
-        'Please fill in title, category, and add at least 1 dress image.'
+        'Please fill in title, category, and add at least 1 valid dress image.'
       );
       return;
     }
@@ -755,9 +864,17 @@ export function AdminPanel({
       !Number.isFinite(originalPrice) ||
       !Number.isFinite(offerPrice) ||
       originalPrice <= 0 ||
-      offerPrice <= 0
+      offerPrice <= 0 ||
+      originalPrice > 500000
     ) {
       showFeedback('error', 'Please enter valid positive prices.');
+      return;
+    }
+    if (offerPrice > originalPrice) {
+      showFeedback(
+        'error',
+        'Offer price cannot be higher than the Original Price.'
+      );
       return;
     }
 
@@ -899,17 +1016,19 @@ export function AdminPanel({
 
   const handleAddCoupon = async (e: FormEvent) => {
     e.preventDefault();
-    const code = couponCode.trim().toUpperCase();
+    const code = couponCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
     const discountPercent = Number(couponDiscount);
     if (
       !code ||
+      code.length < 2 ||
+      code.length > 32 ||
       !Number.isFinite(discountPercent) ||
       discountPercent <= 0 ||
       discountPercent > 95
     ) {
       showFeedback(
         'error',
-        'Enter a valid coupon code and discount percentage (1–95%).'
+        'Enter a valid alphanumeric coupon code (2–32 chars) and discount (1–95%).'
       );
       return;
     }
@@ -1424,12 +1543,111 @@ export function AdminPanel({
 
             <button
               type="submit"
-              disabled={loginLoading}
+              disabled={loginLoading || adminLockoutSeconds > 0}
               className="w-full py-2.5 px-4 min-h-[44px] text-sm font-bold text-white bg-[#9f2089] hover:bg-[#821970] disabled:opacity-60 rounded-md transition-colors cursor-pointer"
             >
-              {loginLoading ? 'Signing in...' : 'Sign In to Admin Panel'}
+              {adminLockoutSeconds > 0
+                ? `Locked (${adminLockoutSeconds}s)...`
+                : loginLoading
+                  ? 'Signing in...'
+                  : 'Sign In to Admin Panel'}
             </button>
           </form>
+
+          <div className="mt-4 space-y-3">
+            <div className="relative flex items-center justify-center">
+              <span className="w-full border-t border-gray-200" />
+              <span className="px-2.5 bg-white text-[11px] font-medium text-gray-400 whitespace-nowrap">
+                or verified admin sign in
+              </span>
+              <span className="w-full border-t border-gray-200" />
+            </div>
+            <button
+              type="button"
+              disabled={loginLoading}
+              onClick={handleAdminGoogleSignIn}
+              className="w-full py-2.5 px-4 min-h-[44px] inline-flex items-center justify-center gap-2 text-sm font-semibold text-gray-800 bg-white hover:bg-gray-50 border border-gray-300 disabled:opacity-60 rounded-md transition-colors cursor-pointer"
+            >
+              <span>Continue with Google ({ADMIN_EMAIL})</span>
+            </button>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  // Gate 1.5: Email matches ADMIN_EMAIL but email is not verified yet
+  if (isUnverifiedAdminEmail(user)) {
+    return (
+      <section className="max-w-lg mx-auto px-4 py-16">
+        <div className="bg-white border border-gray-200 rounded-xl p-8 text-center space-y-4 shadow-sm">
+          <div className="w-12 h-12 rounded-full bg-amber-50 text-amber-700 flex items-center justify-center mx-auto">
+            <ShieldAlert className="w-6 h-6" />
+          </div>
+          <h1 className="text-2xl font-bold text-gray-900">
+            Verify Administrator Email
+          </h1>
+          <p className="text-sm text-gray-600">
+            For account protection against unauthorized access,{' '}
+            <span className="font-semibold text-gray-900">{user.email}</span>{' '}
+            must verify email ownership before unlocking the Admin Panel.
+          </p>
+          {verificationMessage && (
+            <p className="text-xs font-semibold text-[#038D63] bg-emerald-50 border border-emerald-200 rounded-md px-3 py-2">
+              {verificationMessage}
+            </p>
+          )}
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+            <button
+              type="button"
+              disabled={verificationBusy}
+              onClick={async () => {
+                setVerificationBusy(true);
+                try {
+                  await sendEmailVerification(user);
+                  setVerificationMessage(
+                    `Verification link sent to ${user.email}. Click it in your inbox, then tap "Refresh Status".`
+                  );
+                } catch {
+                  setVerificationMessage(
+                    'Could not send verification email right now. Please try signing in with Google instead.'
+                  );
+                } finally {
+                  setVerificationBusy(false);
+                }
+              }}
+              className="px-4 py-2.5 text-sm font-bold text-white bg-[#9f2089] hover:bg-[#821970] disabled:opacity-60 rounded-md cursor-pointer"
+            >
+              Send Verification Email
+            </button>
+            <button
+              type="button"
+              disabled={verificationBusy}
+              onClick={async () => {
+                setVerificationBusy(true);
+                try {
+                  await user.reload();
+                  if (!auth.currentUser?.emailVerified) {
+                    setVerificationMessage(
+                      'Email is still unverified. Click the link in your inbox or sign in with Google.'
+                    );
+                  }
+                } finally {
+                  setVerificationBusy(false);
+                }
+              }}
+              className="px-4 py-2.5 text-sm font-semibold text-gray-800 border border-gray-300 hover:bg-gray-100 rounded-md cursor-pointer"
+            >
+              Refresh Status
+            </button>
+            <button
+              type="button"
+              onClick={() => signOut(auth)}
+              className="px-4 py-2.5 text-sm font-semibold text-red-600 border border-red-200 hover:bg-red-50 rounded-md cursor-pointer"
+            >
+              Sign Out
+            </button>
+          </div>
         </div>
       </section>
     );
@@ -1447,8 +1665,8 @@ export function AdminPanel({
           <p className="text-sm text-gray-600">
             Signed in as{' '}
             <span className="font-semibold text-gray-900">{user.email}</span>.
-            Only <span className="font-semibold">{ADMIN_EMAIL}</span> is
-            authorized to access the KAJU COLLECTION Admin Panel.
+            Only verified <span className="font-semibold">{ADMIN_EMAIL}</span>{' '}
+            is authorized to access the KAJU COLLECTION Admin Panel.
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
             <button
@@ -1514,7 +1732,80 @@ export function AdminPanel({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              const next = !alertSoundEnabled;
+              setAdminAlertEnabled(next);
+              setAlertSoundEnabled(next);
+              if (next) {
+                unlockAdminAudio();
+              }
+              showFeedback(
+                'success',
+                next
+                  ? 'Order alert chime and vibration enabled.'
+                  : 'Order alert chime and vibration muted.'
+              );
+            }}
+            aria-pressed={alertSoundEnabled}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-xs font-semibold border rounded-md transition-colors cursor-pointer ${
+              alertSoundEnabled
+                ? 'bg-[#fdf2fa] border-[#f2c6ea] text-[#9f2089] hover:bg-[#fae6f5]'
+                : 'bg-gray-50 border-gray-300 text-gray-600 hover:bg-gray-100'
+            }`}
+          >
+            {alertSoundEnabled ? (
+              <Volume2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <VolumeX className="w-4 h-4 shrink-0" aria-hidden="true" />
+            )}
+            <span>{alertSoundEnabled ? 'Order Alerts: ON' : 'Order Alerts: Muted'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={async () => {
+              unlockAdminAudio();
+              const res = await triggerAdminNewOrderAlert(true);
+              showFeedback(
+                'success',
+                res.vibrated
+                  ? 'Played KAJU order chime and triggered device vibration.'
+                  : 'Played KAJU order chime (vibration unavailable on this device/browser).'
+              );
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-xs font-semibold text-gray-800 bg-white border border-gray-300 hover:bg-gray-50 rounded-md transition-colors cursor-pointer"
+          >
+            <BellRing className="w-4 h-4 text-[#9f2089] shrink-0" aria-hidden="true" />
+            <span>Test Sound &amp; Vibration</span>
+          </button>
+
+          {notifPermission === 'default' && (
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const perm = await window.Notification.requestPermission();
+                  setNotifPermission(perm);
+                  showFeedback(
+                    perm === 'granted' ? 'success' : 'error',
+                    perm === 'granted'
+                      ? 'Browser order notifications enabled.'
+                      : 'Browser notification permission was not granted.'
+                  );
+                } catch {
+                  setNotifPermission('unsupported');
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-xs font-semibold text-[#038D63] bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-md transition-colors cursor-pointer"
+            >
+              <Bell className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Enable Browser Alerts</span>
+            </button>
+          )}
+
           {products.length === 0 && categories.length === 0 && (
             <button
               type="button"

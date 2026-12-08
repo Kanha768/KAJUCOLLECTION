@@ -1,0 +1,132 @@
+{
+  "entities": {
+    "Category": {
+      "title": "Category",
+      "description": "Storefront dress category",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "imageUrl": { "type": "string", "minLength": 1, "maxLength": 500000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "imageUrl", "createdAt"]
+    },
+    "Banner": {
+      "title": "Banner",
+      "description": "Promotional storefront hero banner",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "imageUrl": { "type": "string", "minLength": 1, "maxLength": 500000 },
+        "imageUrls": { "type": "array" },
+        "targetCategory": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "imageUrl", "targetCategory", "active", "createdAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Women's dress product listing",
+      "type": "object",
+      "properties": {
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "originalPrice": { "type": "number" },
+        "offerPrice": { "type": "number" },
+        "rating": { "type": "number" },
+        "imageUrl": { "type": "string", "minLength": 1, "maxLength": 500000 },
+        "imageUrls": { "type": "array" },
+        "fabric": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 1200 },
+        "reviewCount": { "type": "number" },
+        "inStock": { "type": "boolean" },
+        "stockQuantity": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["category", "title", "originalPrice", "offerPrice", "rating", "imageUrl", "createdAt"]
+    },
+    "Coupon": {
+      "title": "Coupon",
+      "description": "Category and payment-method discount coupon",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 2, "maxLength": 32, "pattern": "^[A-Z0-9_-]+$" },
+        "discountPercent": { "type": "number" },
+        "applicableCategory": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "applicablePaymentMode": { "type": "string", "enum": ["both", "online_only", "cod_only"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "discountPercent", "applicableCategory", "createdAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer boutique dress order",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userEmail": { "type": "string", "maxLength": 160 },
+        "customerName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "phoneNumber": { "type": "string", "pattern": "^[0-9]{10}$" },
+        "whatsappNumber": { "type": "string", "pattern": "^[0-9]{10}$" },
+        "address": { "type": "string", "minLength": 3, "maxLength": 500 },
+        "houseStreet": { "type": "string", "maxLength": 240 },
+        "city": { "type": "string", "maxLength": 80 },
+        "state": { "type": "string", "maxLength": 80 },
+        "pinCode": { "type": "string", "pattern": "^[0-9]{6}$" },
+        "paymentMode": { "type": "string", "enum": ["Cash on Delivery", "Pay Online via UPI", "UPI"] },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "couponCode": { "type": "string", "maxLength": 32 },
+        "totalAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["Pending", "Accepted", "Rejected", "Shipped", "Delivered"] },
+        "trackingUrl": { "type": "string", "maxLength": 500 },
+        "labelNumber": { "type": "string", "maxLength": 40 },
+        "invoiceNumber": { "type": "string", "maxLength": 40 },
+        "lastUpdatedAt": { "type": "number" },
+        "deliveryHistory": { "type": "array" },
+        "acceptedAt": { "type": "number" },
+        "shippedAt": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "customerName",
+        "phoneNumber",
+        "whatsappNumber",
+        "address",
+        "pinCode",
+        "paymentMode",
+        "items",
+        "subtotal",
+        "discountAmount",
+        "totalAmount",
+        "status",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Dress categories displayed on the storefront filter bar."
+    },
+    "/banners/{bannerId}": {
+      "schema": { "$ref": "#/entities/Banner" },
+      "description": "Promotional banners displayed at the top of the storefront."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Dress catalog items."
+    },
+    "/coupons/{couponId}": {
+      "schema": { "$ref": "#/entities/Coupon" },
+      "description": "Promotional coupon codes."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer orders isolated by userId and managed by verified admin."
+    }
+  }
+}

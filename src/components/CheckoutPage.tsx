@@ -30,6 +30,7 @@ import {
   getOrderInvoiceNumber,
   getOrderLabelNumber,
   isProductOutOfStock,
+  sanitizePlainText,
 } from '../utils/format';
 import { ResilientImage } from './ResilientImage';
 
@@ -242,7 +243,7 @@ export function CheckoutPage({
     e.preventDefault();
     setOrderError(null);
 
-    if (!user || !auth.currentUser) {
+    if (!user || !auth.currentUser || auth.currentUser.isAnonymous) {
       setOrderError(
         'Please sign in or create an account to place your order.'
       );
@@ -265,7 +266,12 @@ export function CheckoutPage({
       }
       for (const item of items) {
         const liveProduct = products.find((p) => p.id === item.product.id);
-        if (!liveProduct) continue;
+        if (!liveProduct) {
+          setOrderError(
+            `"${item.product.title}" is no longer available in the catalog. Please remove it from your cart.`
+          );
+          return;
+        }
         if (isProductOutOfStock(liveProduct)) {
           setOrderError(
             `"${liveProduct.title}" is currently out of stock. Please remove it from your cart to continue.`
@@ -285,23 +291,26 @@ export function CheckoutPage({
       }
     }
 
-    const cleanName = customerName.trim();
+    const cleanName = sanitizePlainText(customerName, 120);
     const digitsOnlyPhone = phoneNumber.replace(/\D/g, '').slice(-10);
     const digitsOnlyWhatsapp = whatsappNumber.replace(/\D/g, '').slice(-10);
-    const cleanHouse = houseStreet.trim();
-    const cleanCity = city.trim();
-    const cleanState = stateName.trim();
+    const cleanHouse = sanitizePlainText(houseStreet, 240);
+    const cleanCity = sanitizePlainText(city, 80);
+    const cleanState = sanitizePlainText(stateName, 80);
     const cleanPin = pinCode.replace(/\D/g, '');
 
     if (!cleanName || cleanName.length < 2) {
       setOrderError('Please enter your full name.');
       return;
     }
-    if (digitsOnlyPhone.length !== 10) {
+    if (!/^[0-9]{10}$/.test(digitsOnlyPhone)) {
       setOrderError('Please enter a valid 10-digit Phone Number.');
       return;
     }
-    if (paymentMode === 'Pay Online via UPI' && digitsOnlyWhatsapp.length !== 10) {
+    if (
+      paymentMode === 'Pay Online via UPI' &&
+      !/^[0-9]{10}$/.test(digitsOnlyWhatsapp)
+    ) {
       setOrderError(
         'Both Phone Number and 10-digit WhatsApp Number are required for Pay Online via UPI.'
       );
@@ -310,7 +319,7 @@ export function CheckoutPage({
     if (
       paymentMode === 'Cash on Delivery' &&
       whatsappNumber.trim().length > 0 &&
-      digitsOnlyWhatsapp.length !== 10
+      !/^[0-9]{10}$/.test(digitsOnlyWhatsapp)
     ) {
       setOrderError(
         'Please enter a valid 10-digit WhatsApp Number or leave it blank for Cash on Delivery.'
@@ -321,26 +330,71 @@ export function CheckoutPage({
       setOrderError('Please enter your House/Street, City, and State.');
       return;
     }
-    if (cleanPin.length !== 6) {
+    if (!/^[0-9]{6}$/.test(cleanPin)) {
       setOrderError('Please enter a valid 6-digit PIN code.');
       return;
     }
 
     const combinedAddress = `${cleanHouse}, ${cleanCity}, ${cleanState}`;
 
-    const orderItems: OrderItem[] = items.map((item) => ({
-      productId: item.product.id,
-      title: item.product.title,
-      category: item.product.category,
-      size: item.size,
-      quantity: item.quantity,
-      unitPrice: item.product.offerPrice,
-      imageUrl: item.product.imageUrl,
-    }));
+    // Recompute authoritative items and prices directly from live catalog to block localStorage tampering
+    const orderItems: OrderItem[] = items.map((item) => {
+      const liveProduct =
+        products.find((p) => p.id === item.product.id) ?? item.product;
+      const safeQty = Math.max(1, Math.min(20, Math.floor(Number(item.quantity) || 1)));
+      const safeUnitPrice = Math.max(
+        1,
+        Math.round(Number(liveProduct.offerPrice) || 0)
+      );
+      return {
+        productId: liveProduct.id,
+        title: sanitizePlainText(liveProduct.title, 160),
+        category: sanitizePlainText(liveProduct.category, 80),
+        size: item.size,
+        quantity: safeQty,
+        unitPrice: safeUnitPrice,
+        imageUrl: liveProduct.imageUrl,
+      };
+    });
 
-    const itemCount = items.reduce((sum, i) => sum + i.quantity, 0);
-    const currentUid = auth.currentUser?.uid || null;
-    const currentEmail = auth.currentUser?.email?.toLowerCase() || null;
+    const authoritativeSubtotal = Math.round(
+      orderItems.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0)
+    );
+
+    const verifiedCoupon = appliedCoupon
+      ? coupons.find(
+          (c) =>
+            c.id === appliedCoupon.id &&
+            c.code.trim().toUpperCase() === appliedCoupon.code.trim().toUpperCase()
+        ) ?? null
+      : null;
+
+    let authoritativeDiscount = 0;
+    if (verifiedCoupon && isCouponPaymentCompatible(verifiedCoupon, paymentMode)) {
+      const targetCat = verifiedCoupon.applicableCategory.trim().toLowerCase();
+      const eligibleSum = orderItems.reduce((sum, item) => {
+        if (targetCat === 'all' || item.category.trim().toLowerCase() === targetCat) {
+          return sum + item.unitPrice * item.quantity;
+        }
+        return sum;
+      }, 0);
+      const boundedPercent = Math.min(
+        95,
+        Math.max(0, Math.round(Number(verifiedCoupon.discountPercent) || 0))
+      );
+      authoritativeDiscount = Math.min(
+        authoritativeSubtotal,
+        Math.round((eligibleSum * boundedPercent) / 100)
+      );
+    }
+
+    const authoritativeTotal = Math.max(
+      0,
+      authoritativeSubtotal - authoritativeDiscount
+    );
+    const itemCount = orderItems.reduce((sum, i) => sum + i.quantity, 0);
+    const currentUid = auth.currentUser.uid;
+    const currentEmail = auth.currentUser.email?.toLowerCase() || null;
 
     setSubmitting(true);
     try {
@@ -359,11 +413,13 @@ export function CheckoutPage({
         pinCode: cleanPin,
         paymentMode,
         items: orderItems,
-        subtotal,
-        discountAmount,
+        subtotal: authoritativeSubtotal,
+        discountAmount: authoritativeDiscount,
         couponCode:
-          appliedCoupon && discountAmount > 0 ? appliedCoupon.code : null,
-        totalAmount,
+          verifiedCoupon && authoritativeDiscount > 0
+            ? verifiedCoupon.code
+            : null,
+        totalAmount: authoritativeTotal,
         status: 'Pending' as const,
         labelNumber: getOrderLabelNumber(customOrderId),
         invoiceNumber: getOrderInvoiceNumber(customOrderId),
@@ -406,8 +462,8 @@ export function CheckoutPage({
       setPlacedOrder({
         orderId: customOrderId,
         customerName: cleanName,
-        totalAmount,
-        totalSavings,
+        totalAmount: authoritativeTotal,
+        totalSavings: mrpDiscountSavings + authoritativeDiscount,
         paymentMode,
         itemCount,
       });
