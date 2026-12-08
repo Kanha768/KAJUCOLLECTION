@@ -52,6 +52,8 @@ export function ResilientImage({
       alt={alt}
       referrerPolicy="no-referrer"
       loading={eager ? 'eager' : 'lazy'}
+      decoding="async"
+      fetchPriority={eager ? 'high' : 'auto'}
       onError={() => setFailed(true)}
       className={className}
     />

@@ -89,7 +89,14 @@ service cloud.firestore {
           data.imageUrls.size() <= 4 &&
           isSafeImageString(data.imageUrls[0])
         )) &&
+        (!('sizes' in data) || (
+          data.sizes is list &&
+          data.sizes.size() >= 1 &&
+          data.sizes.size() <= 4 &&
+          data.sizes.hasOnly(['S', 'M', 'L', 'XL'])
+        )) &&
         (!('fabric' in data) || (data.fabric is string && data.fabric.size() <= 160)) &&
+        (!('aboutItem' in data) || (data.aboutItem is string && data.aboutItem.size() <= 1500)) &&
         (!('description' in data) || (data.description is string && data.description.size() <= 1200)) &&
         (!('reviewCount' in data) || (data.reviewCount is number && data.reviewCount >= 0 && data.reviewCount <= 1000000)) &&
         (!('inStock' in data) || data.inStock is bool) &&
@@ -185,6 +192,23 @@ service cloud.firestore {
         ));
     }
 
+    function isValidReviewData(data) {
+      return isValidId(data.orderId) &&
+        isValidId(data.productId) &&
+        data.productTitle is string &&
+        data.productTitle.size() >= 1 &&
+        data.productTitle.size() <= 160 &&
+        data.userId is string &&
+        data.userId == request.auth.uid &&
+        data.customerName is string &&
+        data.customerName.size() >= 1 &&
+        data.customerName.size() <= 120 &&
+        data.rating is number &&
+        data.rating >= 1 &&
+        data.rating <= 5 &&
+        (!('comment' in data) || (data.comment is string && data.comment.size() <= 600));
+    }
+
     match /categories/{categoryId} {
       allow get: if isValidId(categoryId);
       allow list: if true;
@@ -229,7 +253,7 @@ service cloud.firestore {
         ]) &&
         incoming().keys().hasOnly([
           'category', 'title', 'originalPrice', 'offerPrice', 'rating',
-          'imageUrl', 'imageUrls', 'fabric', 'description',
+          'imageUrl', 'imageUrls', 'sizes', 'fabric', 'aboutItem', 'description',
           'reviewCount', 'inStock', 'stockQuantity', 'createdAt'
         ]) &&
         incoming().createdAt == request.time &&
@@ -239,7 +263,7 @@ service cloud.firestore {
         isValidProductData(incoming()) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'category', 'title', 'originalPrice', 'offerPrice', 'rating',
-          'imageUrl', 'imageUrls', 'fabric', 'description',
+          'imageUrl', 'imageUrls', 'sizes', 'fabric', 'aboutItem', 'description',
           'reviewCount', 'inStock', 'stockQuantity'
         ]);
       allow delete: if isAdmin() && isValidId(productId);
@@ -278,6 +302,38 @@ service cloud.firestore {
         isValidId(orderId) &&
         isValidOrderUpdate(incoming(), existing());
       allow delete: if isAdmin() && isValidId(orderId);
+    }
+
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId);
+      allow list: if true;
+      allow create: if isSignedIn() &&
+        isValidId(reviewId) &&
+        incoming().keys().hasAll([
+          'orderId', 'productId', 'productTitle', 'userId',
+          'customerName', 'rating', 'createdAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'orderId', 'productId', 'productTitle', 'userId',
+          'customerName', 'rating', 'comment', 'createdAt'
+        ]) &&
+        incoming().createdAt == request.time &&
+        isValidReviewData(incoming()) &&
+        exists(/databases/$(database)/documents/orders/$(incoming().orderId)) &&
+        get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.userId == request.auth.uid &&
+        get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.status == 'Delivered';
+      allow update: if isSignedIn() &&
+        isValidId(reviewId) &&
+        existing().userId == request.auth.uid &&
+        isValidReviewData(incoming()) &&
+        incoming().orderId == existing().orderId &&
+        incoming().productId == existing().productId &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'rating', 'comment', 'customerName'
+        ]);
+      allow delete: if isAdmin() && isValidId(reviewId);
     }
   }
 }

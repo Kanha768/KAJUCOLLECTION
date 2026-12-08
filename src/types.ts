@@ -34,8 +34,10 @@ export interface Product {
   rating: number;
   imageUrl: string;
   imageUrls?: string[];
+  aboutItem?: string;
   description?: string;
   fabric?: string;
+  sizes?: DressSize[];
   reviewCount?: number;
   inStock?: boolean;
   stockQuantity?: number;
@@ -112,5 +114,17 @@ export interface Order {
   deliveryHistory?: DeliveryHistoryEntry[];
   acceptedAt?: unknown;
   shippedAt?: unknown;
+  createdAt?: unknown;
+}
+
+export interface ProductReview {
+  id: string;
+  orderId: string;
+  productId: string;
+  productTitle: string;
+  userId: string;
+  customerName: string;
+  rating: number;
+  comment?: string;
   createdAt?: unknown;
 }

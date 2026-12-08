@@ -11,12 +11,13 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { DRESS_SIZES, DressSize, Product } from '../types';
+import { DressSize, Product } from '../types';
 import {
   calculateDiscountPercent,
   formatINR,
   getProductImages,
   getProductReviewCount,
+  getProductSizes,
   isProductOutOfStock,
 } from '../utils/format';
 import { ResilientImage } from './ResilientImage';
@@ -66,6 +67,7 @@ export function ProductQuickViewModal({
   if (!product) return null;
 
   const images = getProductImages(product);
+  const availableSizes = getProductSizes(product);
   const mainImage = images[activeImgIdx] || images[0] || product.imageUrl;
 
   const discountPercent = calculateDiscountPercent(
@@ -266,7 +268,7 @@ export function ProductQuickViewModal({
                 Select Size
               </span>
               <div className="flex flex-wrap gap-2">
-                {DRESS_SIZES.map((size) => {
+                {availableSizes.map((size) => {
                   const active = selectedSize === size;
                   return (
                     <button
@@ -295,7 +297,7 @@ export function ProductQuickViewModal({
                   role="alert"
                   className="text-xs font-semibold text-red-600 mt-2"
                 >
-                  Please select a size (S, M, L, or XL) before continuing.
+                  Please select a size ({availableSizes.join(', ')}) before continuing.
                 </p>
               )}
             </div>

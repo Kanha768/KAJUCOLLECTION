@@ -35,6 +35,7 @@ import { AppView, Header } from './components/Header';
 import { OrderHistoryList } from './components/OrderHistoryList';
 import { PolicyKey, PolicyModal } from './components/PolicyModal';
 import { ProductCard } from './components/ProductCard';
+import { ProductDetailPage } from './components/ProductDetailPage';
 import { ProductQuickViewModal } from './components/ProductQuickViewModal';
 import { ShoppingBagDrawer } from './components/ShoppingBagDrawer';
 import { SizeSelectModal } from './components/SizeSelectModal';
@@ -46,6 +47,7 @@ import {
   auth,
   buildFirestoreErrorInfo,
   db,
+  isAdminEmail,
   isAdminUser,
   OperationType,
   testConnection,
@@ -62,6 +64,7 @@ import {
   OrderStatus,
   PaymentMode,
   Product,
+  ProductReview,
   SortOption,
 } from './types';
 import {
@@ -107,6 +110,16 @@ interface SeenOrderSnapshot {
   historyCount: number;
 }
 
+function getProductIdFromHash(hash: string): string | null {
+  if (!hash.startsWith('#product=')) return null;
+  const raw = hash.slice('#product='.length);
+  try {
+    return decodeURIComponent(raw) || null;
+  } catch {
+    return raw || null;
+  }
+}
+
 function StorefrontApp() {
   const strictLoggedOutRef = useRef<boolean>(
     (() => {
@@ -119,9 +132,21 @@ function StorefrontApp() {
   );
   const prevUserUidRef = useRef<string | null>(null);
 
+  const [selectedProductId, setSelectedProductId] = useState<string | null>(
+    () => {
+      if (strictLoggedOutRef.current) return null;
+      return getProductIdFromHash(window.location.hash);
+    }
+  );
+  const [selectedProductSnapshot, setSelectedProductSnapshot] =
+    useState<Product | null>(null);
+
   const [currentView, setCurrentView] = useState<AppView>(() => {
     if (strictLoggedOutRef.current) {
       return 'storefront';
+    }
+    if (getProductIdFromHash(window.location.hash)) {
+      return 'product';
     }
     return window.location.hash === '#admin'
       ? 'admin'
@@ -154,6 +179,8 @@ function StorefrontApp() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [coupons, setCoupons] = useState<Coupon[]>([]);
+  const [cloudReviews, setCloudReviews] = useState<ProductReview[]>([]);
+  const [localReviewTick, setLocalReviewTick] = useState(0);
 
   const [bannersLoading, setBannersLoading] = useState(true);
   const [productsLoading, setProductsLoading] = useState(true);
@@ -220,6 +247,7 @@ function StorefrontApp() {
   const adminOrdersInitializedRef = useRef<boolean>(false);
 
   const adminStatus = isAdminUser(user);
+  const adminMenuVisible = isAdminEmail(user);
 
   const dismissOrderNotification = useCallback((id: string) => {
     setOrderNotifications((prev) => prev.filter((item) => item.id !== id));
@@ -280,6 +308,8 @@ function StorefrontApp() {
     setBagOpen(false);
     setWishlistOpen(false);
     setQuickViewProduct(null);
+    setSelectedProductId(null);
+    setSelectedProductSnapshot(null);
     setSizePromptState(null);
     setActivePolicy(null);
     setCurrentView('storefront');
@@ -395,6 +425,7 @@ function StorefrontApp() {
 
   useEffect(() => {
     const syncViewFromLocation = () => {
+      const productHashId = getProductIdFromHash(window.location.hash);
       const requestedView: AppView =
         window.location.hash === '#admin'
           ? 'admin'
@@ -402,7 +433,9 @@ function StorefrontApp() {
             ? 'orders'
             : window.location.hash === '#checkout'
               ? 'checkout'
-              : 'storefront';
+              : productHashId
+                ? 'product'
+                : 'storefront';
 
       let strictFlag = strictLoggedOutRef.current;
       try {
@@ -419,7 +452,7 @@ function StorefrontApp() {
         return;
       }
 
-      if (requestedView === 'admin' && !isAdminUser(activeUser)) {
+      if (requestedView === 'admin' && !isAdminEmail(activeUser)) {
         setCurrentView('storefront');
         const cleanUrl = window.location.pathname + window.location.search;
         try {
@@ -441,6 +474,9 @@ function StorefrontApp() {
         return;
       }
 
+      if (productHashId) {
+        setSelectedProductId(productHashId);
+      }
       setCurrentView(requestedView);
     };
 
@@ -997,10 +1033,19 @@ function StorefrontApp() {
               imageUrls: Array.isArray(data.imageUrls)
                 ? data.imageUrls.map(String).filter(Boolean).slice(0, 4)
                 : undefined,
+              aboutItem: data.aboutItem ? String(data.aboutItem) : undefined,
               description: data.description
                 ? String(data.description)
                 : undefined,
               fabric: data.fabric ? String(data.fabric) : undefined,
+              sizes: Array.isArray(data.sizes)
+                ? data.sizes
+                    .map((s) => String(s).trim().toUpperCase())
+                    .filter(
+                      (s): s is 'S' | 'M' | 'L' | 'XL' =>
+                        s === 'S' || s === 'M' || s === 'L' || s === 'XL'
+                    )
+                : undefined,
               reviewCount:
                 typeof data.reviewCount === 'number'
                   ? data.reviewCount
@@ -1066,6 +1111,66 @@ function StorefrontApp() {
     return unsub;
   }, []);
 
+  // Subscribe to verified customer reviews (cloud + local cache)
+  useEffect(() => {
+    const refresh = () => setLocalReviewTick((t) => t + 1);
+    window.addEventListener('kaju-reviews-updated', refresh);
+    window.addEventListener('storage', refresh);
+
+    const q = query(collection(db, 'reviews'), limit(200));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setCloudReviews(
+          snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              orderId: String(data.orderId || ''),
+              productId: String(data.productId || ''),
+              productTitle: String(data.productTitle || ''),
+              userId: String(data.userId || ''),
+              customerName: String(data.customerName || 'Customer'),
+              rating: Math.min(5, Math.max(1, Number(data.rating) || 5)),
+              comment: data.comment ? String(data.comment) : undefined,
+              createdAt: data.createdAt,
+            };
+          })
+        );
+      },
+      () => {
+        setCloudReviews([]);
+      }
+    );
+
+    return () => {
+      window.removeEventListener('kaju-reviews-updated', refresh);
+      window.removeEventListener('storage', refresh);
+      unsub();
+    };
+  }, []);
+
+  const allReviews = useMemo(() => {
+    const map = new Map<string, ProductReview>();
+    try {
+      const raw = window.localStorage.getItem('kaju_collection_reviews_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          for (const r of parsed) {
+            if (r && typeof r.id === 'string') map.set(r.id, r);
+          }
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    for (const r of cloudReviews) {
+      map.set(r.id, r);
+    }
+    return Array.from(map.values());
+  }, [cloudReviews, localReviewTick]);
+
   const displayedProducts = useMemo(() => {
     let list = [...products];
 
@@ -1120,6 +1225,16 @@ function StorefrontApp() {
     [quickViewProduct, products]
   );
 
+  const liveSelectedProduct = useMemo(() => {
+    if (!selectedProductId) return selectedProductSnapshot;
+    return (
+      products.find((p) => p.id === selectedProductId) ??
+      (selectedProductSnapshot?.id === selectedProductId
+        ? selectedProductSnapshot
+        : null)
+    );
+  }, [products, selectedProductId, selectedProductSnapshot]);
+
   const wishlistIds = useMemo(
     () => new Set(wishlistItems.map((item) => item.id)),
     [wishlistItems]
@@ -1141,8 +1256,21 @@ function StorefrontApp() {
     }
   };
 
+  const handleOpenProductPage = (product: Product) => {
+    clearStrictLogoutForGuestAction();
+    setSelectedProductId(product.id);
+    setSelectedProductSnapshot(product);
+    setQuickViewProduct(null);
+    setCurrentView('product');
+    const targetHash = `#product=${encodeURIComponent(product.id)}`;
+    if (window.location.hash !== targetHash) {
+      window.location.hash = targetHash;
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleNavigate = (view: AppView) => {
-    if (view === 'admin' && !isAdminUser(auth.currentUser)) {
+    if (view === 'admin' && !isAdminEmail(auth.currentUser)) {
       setCurrentView('storefront');
       return;
     }
@@ -1161,7 +1289,9 @@ function StorefrontApp() {
           ? '#orders'
           : view === 'checkout'
             ? '#checkout'
-            : '';
+            : view === 'product' && selectedProductId
+              ? `#product=${encodeURIComponent(selectedProductId)}`
+              : '';
     if (window.location.hash !== targetHash) {
       window.location.hash = targetHash;
     }
@@ -1176,37 +1306,49 @@ function StorefrontApp() {
     }
   };
 
-  const handleAddToBag = (product: Product, size: DressSize) => {
+  const handleAddToBag = (product: Product, size: DressSize, qty = 1) => {
     clearStrictLogoutForGuestAction();
     const liveProduct = products.find((p) => p.id === product.id) ?? product;
     if (isProductOutOfStock(liveProduct)) return;
+    const safeQty = Math.max(1, Math.min(20, Math.floor(Number(qty) || 1)));
     const key = `${liveProduct.id}_${size}`;
     setBagItems((prev) => {
+      let addable = safeQty;
       if (typeof liveProduct.stockQuantity === 'number') {
         const totalInBag = prev
           .filter((item) => item.product.id === liveProduct.id)
           .reduce((sum, item) => sum + item.quantity, 0);
-        if (totalInBag >= liveProduct.stockQuantity) {
+        const remaining = liveProduct.stockQuantity - totalInBag;
+        if (remaining <= 0) {
           return prev;
         }
+        addable = Math.min(addable, remaining);
       }
       const existing = prev.find((item) => item.key === key);
       if (existing) {
         return prev.map((item) =>
           item.key === key
-            ? { ...item, product: liveProduct, quantity: item.quantity + 1 }
+            ? {
+                ...item,
+                product: liveProduct,
+                quantity: Math.min(20, item.quantity + addable),
+              }
             : item
         );
       }
-      return [...prev, { key, product: liveProduct, size, quantity: 1 }];
+      return [...prev, { key, product: liveProduct, size, quantity: addable }];
     });
   };
 
-  const handleAddAndGoToCheckout = (product: Product, size: DressSize) => {
+  const handleAddAndGoToCheckout = (
+    product: Product,
+    size: DressSize,
+    qty = 1
+  ) => {
     clearStrictLogoutForGuestAction();
     const liveProduct = products.find((p) => p.id === product.id) ?? product;
     if (isProductOutOfStock(liveProduct)) return;
-    handleAddToBag(liveProduct, size);
+    handleAddToBag(liveProduct, size, qty);
     setQuickViewProduct(null);
     setWishlistOpen(false);
     setBagOpen(false);
@@ -1284,7 +1426,10 @@ function StorefrontApp() {
         <SplashScreen
           onComplete={() => {
             setShowSplash(false);
-            if (!(window.location.hash === '#admin' && isAdminUser(auth.currentUser))) {
+            if (
+              !(window.location.hash === '#admin' && isAdminEmail(auth.currentUser)) &&
+              !window.location.hash.startsWith('#product=')
+            ) {
               setCurrentView('storefront');
               const cleanUrl = window.location.pathname + window.location.search;
               try {
@@ -1302,7 +1447,7 @@ function StorefrontApp() {
         currentView={currentView}
         onNavigate={handleNavigate}
         user={user}
-        isAdmin={adminStatus}
+        isAdmin={adminMenuVisible}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         wishlistCount={wishlistItems.length}
@@ -1392,6 +1537,50 @@ function StorefrontApp() {
               onStartShopping={() => handleNavigate('storefront')}
             />
           </section>
+        ) : currentView === 'product' ? (
+          liveSelectedProduct ? (
+            <ProductDetailPage
+              product={liveSelectedProduct}
+              allProducts={products}
+              coupons={coupons}
+              reviews={allReviews}
+              isWishlisted={wishlistIds.has(liveSelectedProduct.id)}
+              wishlistIds={wishlistIds}
+              onToggleWishlist={handleToggleWishlist}
+              onAddToBag={handleAddToBag}
+              onBuyNow={handleAddAndGoToCheckout}
+              onOpenBag={() => setBagOpen(true)}
+              onSelectProduct={handleOpenProductPage}
+              onNavigateHome={(category = 'all') => {
+                setSelectedCategory(category);
+                handleNavigate('storefront');
+              }}
+            />
+          ) : productsLoading ? (
+            <div className="max-w-7xl mx-auto px-4 py-10">
+              <div className="bg-white border border-gray-200 rounded-xl p-6 animate-pulse space-y-4">
+                <div className="aspect-[4/4.6] max-w-md mx-auto bg-gray-200 rounded-lg" />
+                <div className="h-5 w-2/3 bg-gray-200 rounded" />
+                <div className="h-6 w-1/3 bg-gray-200 rounded" />
+              </div>
+            </div>
+          ) : (
+            <section className="max-w-lg mx-auto px-4 py-16 text-center space-y-4">
+              <h1 className="text-xl font-bold text-gray-900">
+                Dress Not Found
+              </h1>
+              <p className="text-sm text-gray-600">
+                This item may no longer be available in our catalog.
+              </p>
+              <button
+                type="button"
+                onClick={() => handleNavigate('storefront')}
+                className="px-5 py-2.5 text-sm font-bold text-white bg-[#9f2089] hover:bg-[#821970] rounded-md cursor-pointer"
+              >
+                Browse All Dresses
+              </button>
+            </section>
+          )
         ) : (
           <>
             <BannerSection
@@ -1471,7 +1660,7 @@ function StorefrontApp() {
                         onRequestSize={(p) =>
                           setSizePromptState({ product: p })
                         }
-                        onQuickView={setQuickViewProduct}
+                        onQuickView={handleOpenProductPage}
                       />
                     ))}
                   </div>
@@ -1777,7 +1966,11 @@ function StorefrontApp() {
         <aside
           aria-live="assertive"
           aria-label="Order notifications"
-          className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-4 z-50 w-[calc(100vw-2rem)] max-w-sm space-y-2.5"
+          className={`fixed right-4 z-50 w-[calc(100vw-2rem)] max-w-sm space-y-2.5 ${
+            currentView === 'product'
+              ? 'bottom-[calc(4.75rem+env(safe-area-inset-bottom))] md:bottom-[max(1rem,env(safe-area-inset-bottom))]'
+              : 'bottom-[max(1rem,env(safe-area-inset-bottom))]'
+          }`}
         >
           {adminOrderAlerts.map((alert) => (
             <div

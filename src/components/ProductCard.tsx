@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import {
   Check,
   ChevronLeft,
@@ -7,12 +7,13 @@ import {
   ShoppingCart,
   Star,
 } from 'lucide-react';
-import { Coupon, DRESS_SIZES, DressSize, Product } from '../types';
+import { Coupon, DressSize, Product } from '../types';
 import {
   calculateDiscountPercent,
   formatINR,
   getProductImages,
   getProductReviewCount,
+  getProductSizes,
   isProductOutOfStock,
 } from '../utils/format';
 import { ResilientImage } from './ResilientImage';
@@ -27,7 +28,7 @@ interface ProductCardProps {
   onQuickView: (product: Product) => void;
 }
 
-export function ProductCard({
+export const ProductCard = memo(function ProductCard({
   product,
   coupons = [],
   isWishlisted,
@@ -41,6 +42,7 @@ export function ProductCard({
   const [imageIndex, setImageIndex] = useState(0);
 
   const images = getProductImages(product);
+  const availableSizes = getProductSizes(product);
   const activeImage = images[imageIndex] || images[0] || product.imageUrl;
 
   const discountPercent = calculateDiscountPercent(
@@ -80,7 +82,7 @@ export function ProductCard({
   };
 
   return (
-    <article className="group bg-white border-0 sm:border sm:border-gray-200 rounded-none sm:rounded-xl overflow-hidden flex flex-col transition-shadow duration-200 sm:hover:shadow-md">
+    <article className="kaju-product-tile group bg-white border-0 sm:border sm:border-gray-200 rounded-none sm:rounded-xl overflow-hidden flex flex-col transition-shadow duration-200 sm:hover:shadow-md">
       {/* Product Image */}
       <div className="relative aspect-[4/4.6] sm:aspect-[3/4] w-full bg-white sm:bg-[#F5F5F7] overflow-hidden">
         <button
@@ -93,7 +95,7 @@ export function ProductCard({
             src={activeImage}
             alt={product.title}
             fallbackLabel={product.title}
-            className="w-full h-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.03]"
+            className="w-full h-full object-cover object-top sm:transition-transform sm:duration-300 sm:group-hover:scale-[1.03]"
           />
         </button>
 
@@ -260,7 +262,7 @@ export function ProductCard({
         {/* Desktop Inline Size Selector + Add to Cart (mobile opens Quick View on card tap) */}
         <div className="hidden sm:block mt-auto pt-3 space-y-2.5">
           <div className="grid grid-cols-4 gap-1">
-            {DRESS_SIZES.map((size) => {
+            {availableSizes.map((size) => {
               const isSelected = selectedSize === size;
               return (
                 <button
@@ -315,4 +317,4 @@ export function ProductCard({
       </div>
     </article>
   );
-}
+});

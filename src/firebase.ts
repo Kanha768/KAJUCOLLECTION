@@ -18,6 +18,15 @@ const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const db = getFirestore(app);
 
+export function isAdminEmail(user: User | null | undefined): boolean {
+  return Boolean(
+    user &&
+      !user.isAnonymous &&
+      user.email &&
+      user.email.trim().toLowerCase() === ADMIN_EMAIL
+  );
+}
+
 export function isAdminUser(user: User | null | undefined): boolean {
   return Boolean(
     user &&

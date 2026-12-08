@@ -63,6 +63,8 @@ import {
   Coupon,
   CouponPaymentScope,
   DeliveryHistoryEntry,
+  DRESS_SIZES,
+  DressSize,
   Order,
   OrderStatus,
   PaymentMode,
@@ -77,10 +79,12 @@ import {
   getOrderInvoiceNumber,
   getOrderLabelNumber,
   getProductImages,
+  getProductSizes,
   isProductOutOfStock,
   isSafeHttpUrl,
   isSafeImageUrl,
   normalizeTrackingUrl,
+  sanitizeMultilineText,
   sanitizePlainText,
 } from '../utils/format';
 import {
@@ -200,7 +204,9 @@ export function AdminPanel({
   const [prodImages, setProdImages] = useState<string[]>([]);
   const [uploadingImages, setUploadingImages] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [prodSizes, setProdSizes] = useState<DressSize[]>([...DRESS_SIZES]);
   const [prodFabric, setProdFabric] = useState('');
+  const [prodAboutItem, setProdAboutItem] = useState('');
   const [prodDescription, setProdDescription] = useState('');
   const [prodInStock, setProdInStock] = useState(true);
   const [prodStockQuantity, setProdStockQuantity] = useState('10');
@@ -741,7 +747,9 @@ export function AdminPanel({
     setProdRating('4.5');
     setProdImageUrl('');
     setProdImages([]);
+    setProdSizes([...DRESS_SIZES]);
     setProdFabric('');
+    setProdAboutItem('');
     setProdDescription('');
     setProdInStock(true);
     setProdStockQuantity('10');
@@ -759,7 +767,9 @@ export function AdminPanel({
     const existingImages = getProductImages(product);
     setProdImages(existingImages);
     setProdImageUrl('');
+    setProdSizes(getProductSizes(product));
     setProdFabric(product.fabric || '');
+    setProdAboutItem(product.aboutItem || '');
     setProdDescription(product.description || '');
     setProdInStock(!outOfStock);
     setProdStockQuantity(
@@ -772,6 +782,15 @@ export function AdminPanel({
     setAdminSection('edit_store');
     setActiveTab('products');
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleToggleProductSize = (size: DressSize) => {
+    setProdSizes((prev) => {
+      const next = prev.includes(size)
+        ? prev.filter((s) => s !== size)
+        : [...prev, size];
+      return DRESS_SIZES.filter((s) => next.includes(s));
+    });
   };
 
   const handleAddImageUrl = () => {
@@ -847,27 +866,34 @@ export function AdminPanel({
       .slice(0, 4)
       .filter((img) => isSafeImageUrl(img));
 
+    const orderedSizes = DRESS_SIZES.filter((s) => prodSizes.includes(s));
     const fabric = sanitizePlainText(prodFabric, 160);
-    const description = sanitizePlainText(prodDescription, 1200);
+    const aboutItem = sanitizeMultilineText(prodAboutItem, 1500);
+    const description = sanitizeMultilineText(prodDescription, 1200);
     const originalPrice = Math.round(Number(prodOriginalPrice));
     const offerPrice = Math.round(Number(prodOfferPrice));
-    const rating = Math.min(5, Math.max(0, Number(prodRating) || 4.5));
+    const parsedRating = Number(prodRating);
 
-    if (!title || !category || finalImages.length === 0) {
+    if (!category || !title) {
       showFeedback(
         'error',
-        'Please fill in title, category, and add at least 1 valid dress image.'
+        'Category and Dress Title are mandatory fields.'
       );
       return;
     }
     if (
+      !prodOriginalPrice.trim() ||
+      !prodOfferPrice.trim() ||
       !Number.isFinite(originalPrice) ||
       !Number.isFinite(offerPrice) ||
       originalPrice <= 0 ||
       offerPrice <= 0 ||
       originalPrice > 500000
     ) {
-      showFeedback('error', 'Please enter valid positive prices.');
+      showFeedback(
+        'error',
+        'Original Price (₹) and Offer Price (₹) are mandatory valid positive numbers.'
+      );
       return;
     }
     if (offerPrice > originalPrice) {
@@ -877,11 +903,53 @@ export function AdminPanel({
       );
       return;
     }
+    if (
+      !prodRating.trim() ||
+      !Number.isFinite(parsedRating) ||
+      parsedRating < 1 ||
+      parsedRating > 5
+    ) {
+      showFeedback('error', 'Please enter a valid rating between 1.0 and 5.0.');
+      return;
+    }
+    const rating = Math.round(parsedRating * 10) / 10;
+
+    if (orderedSizes.length === 0) {
+      showFeedback(
+        'error',
+        'Please select at least one available size (S, M, L, or XL).'
+      );
+      return;
+    }
+    if (finalImages.length === 0) {
+      showFeedback(
+        'error',
+        'Please add at least 1 valid dress image (URL or manual upload).'
+      );
+      return;
+    }
+    if (!fabric) {
+      showFeedback('error', 'Fabric / Material is a mandatory field.');
+      return;
+    }
+    if (!aboutItem) {
+      showFeedback('error', 'About this item is a mandatory field.');
+      return;
+    }
+    if (!description) {
+      showFeedback(
+        'error',
+        'Description & Styling Notes is a mandatory field.'
+      );
+      return;
+    }
 
     const parsedStockQty = Math.floor(Number(prodStockQuantity));
     if (
       prodInStock &&
-      (!Number.isFinite(parsedStockQty) || parsedStockQty < 1)
+      (!prodStockQuantity.trim() ||
+        !Number.isFinite(parsedStockQty) ||
+        parsedStockQty < 1)
     ) {
       showFeedback(
         'error',
@@ -900,8 +968,10 @@ export function AdminPanel({
         rating,
         imageUrl: finalImages[0],
         imageUrls: finalImages,
-        fabric: fabric || '',
-        description: description || '',
+        sizes: orderedSizes,
+        fabric,
+        aboutItem,
+        description,
         inStock: prodInStock,
         stockQuantity: prodInStock ? parsedStockQty : 0,
       };
@@ -1395,7 +1465,10 @@ export function AdminPanel({
             originalPrice: 2999,
             offerPrice: 1899,
             rating: 4.6,
+            sizes: [...DRESS_SIZES],
             fabric: 'Pure Chanderi Silk Blend with Cotton Lining',
+            aboutItem:
+              'Handcrafted antique gold zari neckline and sleeve border detailing\nBreathable pure cotton inner lining for all-day festive comfort\nFull-flared floor-length silhouette with soft drape',
             description:
               'Flared floor-length ivory Anarkali dress finished with delicate antique gold zari neckline and sleeve borders. Breathable inner lining ensures all-day festive comfort.',
             imageUrl:
@@ -1407,7 +1480,10 @@ export function AdminPanel({
             originalPrice: 2199,
             offerPrice: 1399,
             rating: 4.4,
+            sizes: [...DRESS_SIZES],
             fabric: 'Lightweight Georgette Chiffon',
+            aboutItem:
+              'Flowy knife-pleated flare with soft opaque inner lining\nSculpted elasticated waist with subtle puff sleeves\nWrinkle-resistant drape ideal for brunches and travel',
             description:
               'Knife-pleated dusty rose midi dress featuring puff sleeves and a sculpted waistband for brunches, day outings, and effortless occasion wear.',
             imageUrl: '/src/assets/images/dress_rose_midi_1796572505063.jpg',
@@ -1418,7 +1494,10 @@ export function AdminPanel({
             originalPrice: 2499,
             offerPrice: 1599,
             rating: 4.5,
+            sizes: [...DRESS_SIZES],
             fabric: 'Premium Matte Moss Crepe',
+            aboutItem:
+              'Adjustable side-tie wrap waist for a customized flattering fit\nRich matte moss crepe finish with fluid A-line fall\nEasy care machine washable fabric with stitched seams',
             description:
               'Rich emerald green wrap silhouette with adjustable waist tie, full sleeves, and fluid A-line fall that flatters every body type.',
             imageUrl:
@@ -2431,12 +2510,17 @@ export function AdminPanel({
               )}
             </div>
 
+            <p className="text-[11px] font-medium text-gray-500">
+              All fields marked <span className="text-red-500 font-bold">*</span>{' '}
+              are mandatory.
+            </p>
+
             <div>
               <label
                 htmlFor="prod-category"
                 className="block text-xs font-semibold text-gray-700 mb-1"
               >
-                Category
+                Category <span className="text-red-500">*</span>
               </label>
               {categories.length > 0 ? (
                 <select
@@ -2470,7 +2554,7 @@ export function AdminPanel({
                 htmlFor="prod-title"
                 className="block text-xs font-semibold text-gray-700 mb-1"
               >
-                Dress Title
+                Dress Title <span className="text-red-500">*</span>
               </label>
               <input
                 id="prod-title"
@@ -2489,7 +2573,7 @@ export function AdminPanel({
                   htmlFor="prod-orig-price"
                   className="block text-xs font-semibold text-gray-700 mb-1"
                 >
-                  Original Price (₹)
+                  Original Price (₹) <span className="text-red-500">*</span>
                 </label>
                 <input
                   id="prod-orig-price"
@@ -2508,7 +2592,7 @@ export function AdminPanel({
                   htmlFor="prod-offer-price"
                   className="block text-xs font-semibold text-gray-700 mb-1"
                 >
-                  Offer Price (₹)
+                  Offer Price (₹) <span className="text-red-500">*</span>
                 </label>
                 <input
                   id="prod-offer-price"
@@ -2534,7 +2618,7 @@ export function AdminPanel({
                 htmlFor="prod-rating"
                 className="block text-xs font-semibold text-gray-700 mb-1"
               >
-                Rating (out of 5)
+                Rating (out of 5) <span className="text-red-500">*</span>
               </label>
               <input
                 id="prod-rating"
@@ -2549,16 +2633,58 @@ export function AdminPanel({
               />
             </div>
 
+            {/* Mandatory Dress Sizes (S, M, L, XL) */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="block text-xs font-semibold text-gray-700">
+                  Sizes (S, M, L, XL) <span className="text-red-500">*</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setProdSizes([...DRESS_SIZES])}
+                  className="text-[11px] font-semibold text-[#9f2089] hover:underline cursor-pointer"
+                >
+                  Select All
+                </button>
+              </div>
+              <div className="grid grid-cols-4 gap-2">
+                {DRESS_SIZES.map((size) => {
+                  const selected = prodSizes.includes(size);
+                  return (
+                    <button
+                      key={size}
+                      type="button"
+                      onClick={() => handleToggleProductSize(size)}
+                      aria-pressed={selected}
+                      className={`h-10 text-xs font-bold rounded-md border transition-colors cursor-pointer ${
+                        selected
+                          ? 'bg-[#fdf2fa] border-[#9f2089] text-[#9f2089]'
+                          : 'bg-white border-gray-300 text-gray-600 hover:border-gray-400'
+                      }`}
+                    >
+                      {size}
+                    </button>
+                  );
+                })}
+              </div>
+              {prodSizes.length === 0 && (
+                <p className="text-[11px] font-semibold text-red-600">
+                  Select at least 1 size (S, M, L, or XL).
+                </p>
+              )}
+            </div>
+
             <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <label
                   htmlFor="prod-image"
                   className="block text-xs font-semibold text-gray-700"
                 >
-                  Dress Images ({prodImages.length}/4)
+                  Dress Images ({prodImages.length}/4){' '}
+                  <span className="text-red-500">*</span>
                 </label>
                 <span className="text-[11px] text-gray-500">
-                  URL or manual upload
+                  Min 1 required · URL or upload
                 </span>
               </div>
 
@@ -2658,11 +2784,12 @@ export function AdminPanel({
                 htmlFor="prod-fabric"
                 className="block text-xs font-semibold text-gray-700 mb-1"
               >
-                Fabric / Material (Optional)
+                Fabric / Material <span className="text-red-500">*</span>
               </label>
               <input
                 id="prod-fabric"
                 type="text"
+                required
                 value={prodFabric}
                 onChange={(e) => setProdFabric(e.target.value)}
                 placeholder="e.g., Pure Rayon Cotton / Georgette"
@@ -2672,14 +2799,34 @@ export function AdminPanel({
 
             <div>
               <label
+                htmlFor="prod-about-item"
+                className="block text-xs font-semibold text-gray-700 mb-1"
+              >
+                About this item <span className="text-red-500">*</span>
+              </label>
+              <textarea
+                id="prod-about-item"
+                rows={3}
+                required
+                value={prodAboutItem}
+                onChange={(e) => setProdAboutItem(e.target.value)}
+                placeholder="Enter key highlights (one bullet per line), e.g.&#10;Soft breathable cotton lining for all-day wear&#10;Intricate zari neckline detailing"
+                className="w-full px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-300 rounded-md focus:outline-none focus:bg-white focus:border-[#9f2089]"
+              />
+            </div>
+
+            <div>
+              <label
                 htmlFor="prod-description"
                 className="block text-xs font-semibold text-gray-700 mb-1"
               >
-                Description &amp; Styling Notes (Optional)
+                Description &amp; Styling Notes{' '}
+                <span className="text-red-500">*</span>
               </label>
               <textarea
                 id="prod-description"
                 rows={3}
+                required
                 value={prodDescription}
                 onChange={(e) => setProdDescription(e.target.value)}
                 placeholder="Highlight fit, embroidery, lining, and occasion details..."
@@ -2691,7 +2838,7 @@ export function AdminPanel({
             <div className="bg-[#F8F8FA] border border-gray-200 rounded-lg p-3.5 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-gray-700">
-                  Stock Availability
+                  Stock Availability <span className="text-red-500">*</span>
                 </span>
                 <div className="flex items-center gap-1.5">
                   <button
@@ -2800,7 +2947,8 @@ export function AdminPanel({
                           <div className="min-w-0">
                             <p className="text-xs font-medium text-gray-500">
                               {p.category} · {Number(p.rating).toFixed(1)} ★
-                              {p.fabric ? ` · ${p.fabric}` : ''}
+                              {p.fabric ? ` · ${p.fabric}` : ''} · Sizes:{' '}
+                              {getProductSizes(p).join(', ')}
                             </p>
                             <p className="text-sm font-semibold text-gray-900 truncate">
                               {p.title}

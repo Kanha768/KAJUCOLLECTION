@@ -1,5 +1,5 @@
 import { User } from 'firebase/auth';
-import { Banner, DeliveryHistoryEntry, Product } from '../types';
+import { Banner, DeliveryHistoryEntry, DRESS_SIZES, DressSize, Product } from '../types';
 
 export function formatINR(amount: number): string {
   const safeAmount = Number.isFinite(amount) ? Math.max(0, Math.round(amount)) : 0;
@@ -127,6 +127,14 @@ export function sanitizePlainText(raw: string, maxLength = 200): string {
     .slice(0, maxLength);
 }
 
+export function sanitizeMultilineText(raw: string, maxLength = 1500): string {
+  return raw
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0009\u000B-\u001F\u007F<>]/g, '')
+    .trim()
+    .slice(0, maxLength);
+}
+
 export function validateStrongPassword(password: string): string | null {
   if (password.length < 8) {
     return 'Password must be at least 8 characters long.';
@@ -170,6 +178,14 @@ export function getProductImages(product: Product): string[] {
     return list.slice(0, 4);
   }
   return product.imageUrl?.trim() ? [product.imageUrl.trim()] : [];
+}
+
+export function getProductSizes(product: Product): DressSize[] {
+  if (Array.isArray(product.sizes) && product.sizes.length > 0) {
+    const valid = DRESS_SIZES.filter((size) => product.sizes!.includes(size));
+    if (valid.length > 0) return valid;
+  }
+  return [...DRESS_SIZES];
 }
 
 export function getBannerImages(banner: Banner): string[] {

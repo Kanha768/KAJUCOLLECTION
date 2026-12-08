@@ -2,9 +2,13 @@ import { useEffect, useMemo, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   collection,
+  doc,
   limit,
   onSnapshot,
   query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
   where,
 } from 'firebase/firestore';
 import {
@@ -15,6 +19,7 @@ import {
   ExternalLink,
   Package,
   ShoppingCart,
+  Star,
   Truck,
   XCircle,
 } from 'lucide-react';
@@ -24,17 +29,28 @@ import {
   Order,
   OrderStatus,
   PaymentMode,
+  ProductReview,
 } from '../types';
 import {
   formatINR,
   formatOrderDisplayId,
   getCustomerDeliveryMessage,
+  getUserDisplayName,
   isSafeHttpUrl,
+  sanitizePlainText,
 } from '../utils/format';
 import { downloadTaxInvoicePdf } from '../utils/pdfDocuments';
 import { ResilientImage } from './ResilientImage';
 
 const LOCAL_ORDERS_KEY = 'kaju_collection_local_orders_v1';
+const LOCAL_REVIEWS_KEY = 'kaju_collection_reviews_v1';
+const RATING_LABELS: Record<number, string> = {
+  1: 'Poor',
+  2: 'Fair',
+  3: 'Good',
+  4: 'Very Good',
+  5: 'Excellent',
+};
 
 interface OrderHistoryListProps {
   user: User | null;
@@ -88,6 +104,16 @@ export function OrderHistoryList({
   const [loading, setLoading] = useState<boolean>(Boolean(user));
   const [permissionNotice, setPermissionNotice] = useState<string | null>(null);
   const [localRefreshTick, setLocalRefreshTick] = useState(0);
+  const [cloudReviews, setCloudReviews] = useState<ProductReview[]>([]);
+  const [editingRatingKey, setEditingRatingKey] = useState<string | null>(null);
+  const [draftRating, setDraftRating] = useState<number>(5);
+  const [draftComment, setDraftComment] = useState<string>('');
+  const [savingRatingKey, setSavingRatingKey] = useState<string | null>(null);
+  const [ratingFeedback, setRatingFeedback] = useState<{
+    key: string;
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   const [notifPermission, setNotifPermission] = useState<string>(() =>
     typeof window !== 'undefined' && 'Notification' in window
@@ -98,10 +124,12 @@ export function OrderHistoryList({
   useEffect(() => {
     const refresh = () => setLocalRefreshTick((t) => t + 1);
     window.addEventListener('kaju-orders-updated', refresh);
+    window.addEventListener('kaju-reviews-updated', refresh);
     window.addEventListener('storage', refresh);
     const interval = window.setInterval(refresh, 30000);
     return () => {
       window.removeEventListener('kaju-orders-updated', refresh);
+      window.removeEventListener('kaju-reviews-updated', refresh);
       window.removeEventListener('storage', refresh);
       window.clearInterval(interval);
     };
@@ -236,6 +264,165 @@ export function OrderHistoryList({
 
     return unsubscribe;
   }, [user]);
+
+  useEffect(() => {
+    if (!user?.uid) {
+      setCloudReviews([]);
+      return;
+    }
+
+    const q = query(
+      collection(db, 'reviews'),
+      where('userId', '==', user.uid),
+      limit(100)
+    );
+
+    const unsubscribe = onSnapshot(
+      q,
+      (snap) => {
+        setCloudReviews(
+          snap.docs.map((docSnap) => {
+            const data = docSnap.data();
+            return {
+              id: docSnap.id,
+              orderId: String(data.orderId || ''),
+              productId: String(data.productId || ''),
+              productTitle: String(data.productTitle || ''),
+              userId: String(data.userId || ''),
+              customerName: String(data.customerName || 'Customer'),
+              rating: Math.min(5, Math.max(1, Number(data.rating) || 5)),
+              comment: data.comment ? String(data.comment) : undefined,
+              createdAt: data.createdAt,
+            };
+          })
+        );
+      },
+      () => {
+        // Fallback smoothly to local reviews if cloud collection is restricted
+        setCloudReviews([]);
+      }
+    );
+
+    return unsubscribe;
+  }, [user?.uid]);
+
+  const localReviews = useMemo<ProductReview[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(LOCAL_REVIEWS_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }, [localRefreshTick, user?.uid]);
+
+  const reviewsByItemKey = useMemo(() => {
+    const map = new Map<string, ProductReview & { inCloud?: boolean }>();
+    for (const r of localReviews) {
+      if (!user?.uid || r.userId === user.uid) {
+        map.set(`${r.orderId}__${r.productId}`, r);
+      }
+    }
+    for (const r of cloudReviews) {
+      map.set(`${r.orderId}__${r.productId}`, { ...r, inCloud: true });
+    }
+    return map;
+  }, [cloudReviews, localReviews, user?.uid]);
+
+  const handleOpenRatingEditor = (
+    itemKey: string,
+    initialStars?: number,
+    existingComment?: string
+  ) => {
+    setEditingRatingKey(itemKey);
+    setDraftRating(initialStars ? Math.min(5, Math.max(1, initialStars)) : 5);
+    setDraftComment(existingComment || '');
+    setRatingFeedback(null);
+  };
+
+  const handleSubmitRating = async (
+    order: Order,
+    productId: string,
+    productTitle: string
+  ) => {
+    if (!user?.uid) return;
+    const itemKey = `${order.id}__${productId}`;
+    const safeStars = Math.min(5, Math.max(1, Math.round(draftRating)));
+    const safeComment = sanitizePlainText(draftComment, 600);
+    const customerName = sanitizePlainText(
+      order.customerName || getUserDisplayName(user),
+      120
+    );
+    const safeTitle = sanitizePlainText(productTitle, 160) || 'Dress';
+    const reviewId = `${order.id}__${productId}`
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 128);
+
+    const existing = reviewsByItemKey.get(itemKey);
+    setSavingRatingKey(itemKey);
+    setRatingFeedback(null);
+
+    try {
+      if (existing?.inCloud) {
+        await updateDoc(doc(db, 'reviews', reviewId), {
+          rating: safeStars,
+          comment: safeComment,
+          customerName,
+        });
+      } else {
+        await setDoc(doc(db, 'reviews', reviewId), {
+          orderId: order.id,
+          productId,
+          productTitle: safeTitle,
+          userId: user.uid,
+          customerName,
+          rating: safeStars,
+          comment: safeComment,
+          createdAt: serverTimestamp(),
+        });
+      }
+    } catch (err) {
+      console.warn('Cloud rating sync deferred to local storage:', err);
+    }
+
+    try {
+      const nextReview: ProductReview = {
+        id: reviewId,
+        orderId: order.id,
+        productId,
+        productTitle: safeTitle,
+        userId: user.uid,
+        customerName,
+        rating: safeStars,
+        comment: safeComment || undefined,
+        createdAt: Date.now(),
+      };
+      const filtered = localReviews.filter(
+        (r) => !(r.orderId === order.id && r.productId === productId)
+      );
+      window.localStorage.setItem(
+        LOCAL_REVIEWS_KEY,
+        JSON.stringify([nextReview, ...filtered].slice(0, 100))
+      );
+      window.dispatchEvent(new Event('kaju-reviews-updated'));
+      setLocalRefreshTick((t) => t + 1);
+      setEditingRatingKey(null);
+      setRatingFeedback({
+        key: itemKey,
+        type: 'success',
+        text: `Thank you! Your ${safeStars}★ rating has been saved.`,
+      });
+    } catch {
+      setRatingFeedback({
+        key: itemKey,
+        type: 'error',
+        text: 'Could not save rating right now. Please try again.',
+      });
+    } finally {
+      setSavingRatingKey(null);
+    }
+  };
 
   const mergedOrders = useMemo(() => {
     if (!user) return [];
@@ -475,35 +662,209 @@ export function OrderHistoryList({
                 </div>
               )}
 
-              <div className="space-y-2">
-                {order.items.map((item, idx) => (
-                  <div
-                    key={`${order.id}-${item.productId}-${item.size}-${idx}`}
-                    className="flex items-center justify-between gap-3 text-xs sm:text-sm"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-10 h-12 rounded-md overflow-hidden bg-gray-100 shrink-0">
-                        <ResilientImage
-                          src={item.imageUrl}
-                          alt={item.title}
-                          className="w-full h-full object-cover object-top"
-                        />
+              <div className="space-y-2.5">
+                {order.items.map((item, idx) => {
+                  const ratingKey = `${order.id}__${item.productId}`;
+                  const existingReview = reviewsByItemKey.get(ratingKey);
+                  const isEditingThis = editingRatingKey === ratingKey;
+                  const isSavingThis = savingRatingKey === ratingKey;
+                  const showDeliveredRating = order.status === 'Delivered';
+
+                  return (
+                    <div
+                      key={`${order.id}-${item.productId}-${item.size}-${idx}`}
+                      className="space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-3 text-xs sm:text-sm">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-10 h-12 rounded-md overflow-hidden bg-gray-100 shrink-0">
+                            <ResilientImage
+                              src={item.imageUrl}
+                              alt={item.title}
+                              className="w-full h-full object-cover object-top"
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="font-semibold text-gray-900 truncate">
+                              {item.title}
+                            </p>
+                            <p className="text-[11px] text-gray-500 tabular-nums">
+                              Size {item.size} × {item.quantity} ·{' '}
+                              {formatINR(item.unitPrice)}
+                            </p>
+                          </div>
+                        </div>
+                        <span className="font-bold text-gray-900 tabular-nums shrink-0">
+                          {formatINR(item.unitPrice * item.quantity)}
+                        </span>
                       </div>
-                      <div className="min-w-0">
-                        <p className="font-semibold text-gray-900 truncate">
-                          {item.title}
-                        </p>
-                        <p className="text-[11px] text-gray-500 tabular-nums">
-                          Size {item.size} × {item.quantity} ·{' '}
-                          {formatINR(item.unitPrice)}
-                        </p>
-                      </div>
+
+                      {showDeliveredRating && (
+                        <div className="bg-[#F8F8FA] border border-gray-200 rounded-lg px-3 py-2.5 space-y-2">
+                          {!isEditingThis ? (
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              {existingReview ? (
+                                <div className="space-y-0.5 min-w-0">
+                                  <div className="flex items-center gap-2">
+                                    <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-[#038D63] text-white text-[11px] font-bold tabular-nums">
+                                      <span>{existingReview.rating}.0</span>
+                                      <Star
+                                        className="w-3 h-3 fill-white text-white"
+                                        aria-hidden="true"
+                                      />
+                                    </span>
+                                    <span className="text-xs font-semibold text-gray-800">
+                                      Your Rating ·{' '}
+                                      {RATING_LABELS[existingReview.rating] ||
+                                        'Rated'}
+                                    </span>
+                                  </div>
+                                  {existingReview.comment && (
+                                    <p className="text-[11px] text-gray-600 line-clamp-2">
+                                      “{existingReview.comment}”
+                                    </p>
+                                  )}
+                                </div>
+                              ) : (
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-xs font-semibold text-gray-700">
+                                    Rate this dress:
+                                  </span>
+                                  <div
+                                    className="inline-flex items-center gap-0.5"
+                                    role="group"
+                                    aria-label={`Rate ${item.title}`}
+                                  >
+                                    {[1, 2, 3, 4, 5].map((star) => (
+                                      <button
+                                        key={star}
+                                        type="button"
+                                        onClick={() =>
+                                          handleOpenRatingEditor(
+                                            ratingKey,
+                                            star
+                                          )
+                                        }
+                                        aria-label={`Give ${star} star${star > 1 ? 's' : ''} to ${item.title}`}
+                                        className="p-1 text-gray-300 hover:text-amber-500 transition-colors cursor-pointer"
+                                      >
+                                        <Star className="w-4 h-4 fill-current" />
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleOpenRatingEditor(
+                                    ratingKey,
+                                    existingReview?.rating || 5,
+                                    existingReview?.comment
+                                  )
+                                }
+                                className="text-[11px] font-bold text-[#9f2089] hover:underline cursor-pointer shrink-0"
+                              >
+                                {existingReview ? 'Edit Rating' : 'Write Review'}
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="space-y-2.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-gray-800">
+                                  Rate {item.title}
+                                </span>
+                                <span className="text-[11px] font-bold text-amber-700">
+                                  {draftRating} ★ ·{' '}
+                                  {RATING_LABELS[draftRating] || 'Rated'}
+                                </span>
+                              </div>
+
+                              <div
+                                className="flex items-center gap-1"
+                                role="radiogroup"
+                                aria-label={`Select star rating for ${item.title}`}
+                              >
+                                {[1, 2, 3, 4, 5].map((star) => {
+                                  const active = star <= draftRating;
+                                  return (
+                                    <button
+                                      key={star}
+                                      type="button"
+                                      onClick={() => setDraftRating(star)}
+                                      aria-label={`${star} star${star > 1 ? 's' : ''}`}
+                                      aria-pressed={draftRating === star}
+                                      className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                                        active
+                                          ? 'text-amber-500 bg-amber-50'
+                                          : 'text-gray-300 hover:text-amber-400'
+                                      }`}
+                                    >
+                                      <Star className="w-5 h-5 fill-current" />
+                                    </button>
+                                  );
+                                })}
+                              </div>
+
+                              <textarea
+                                rows={2}
+                                maxLength={600}
+                                value={draftComment}
+                                onChange={(e) =>
+                                  setDraftComment(e.target.value)
+                                }
+                                placeholder="Share how the fabric, fit, or look felt (optional)..."
+                                className="w-full px-3 py-2 text-xs bg-white border border-gray-300 rounded-md focus:outline-none focus:border-[#9f2089]"
+                              />
+
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={isSavingThis}
+                                  onClick={() =>
+                                    handleSubmitRating(
+                                      order,
+                                      item.productId,
+                                      item.title
+                                    )
+                                  }
+                                  className="px-3.5 py-1.5 text-xs font-bold text-white bg-[#9f2089] hover:bg-[#821970] disabled:opacity-60 rounded-md cursor-pointer"
+                                >
+                                  {isSavingThis
+                                    ? 'Saving...'
+                                    : existingReview
+                                      ? 'Update Rating'
+                                      : 'Submit Rating'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isSavingThis}
+                                  onClick={() => setEditingRatingKey(null)}
+                                  className="px-3 py-1.5 text-xs font-semibold text-gray-700 bg-white border border-gray-300 hover:bg-gray-50 rounded-md cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {ratingFeedback?.key === ratingKey && (
+                            <p
+                              className={`text-[11px] font-semibold ${
+                                ratingFeedback.type === 'success'
+                                  ? 'text-[#038D63]'
+                                  : 'text-red-600'
+                              }`}
+                            >
+                              {ratingFeedback.text}
+                            </p>
+                          )}
+                        </div>
+                      )}
                     </div>
-                    <span className="font-bold text-gray-900 tabular-nums shrink-0">
-                      {formatINR(item.unitPrice * item.quantity)}
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
               {!compact && (

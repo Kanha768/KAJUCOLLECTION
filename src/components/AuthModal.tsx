@@ -1,10 +1,7 @@
 import { FormEvent, useEffect, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
-  deleteUser,
-  EmailAuthProvider,
   GoogleAuthProvider,
-  reauthenticateWithCredential,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
@@ -23,10 +20,9 @@ import {
   Package,
   Pencil,
   ShieldCheck,
-  Trash2,
   X,
 } from 'lucide-react';
-import { auth, isAdminUser } from '../firebase';
+import { isAdminEmail, isAdminUser, auth } from '../firebase';
 import {
   getUserDisplayName,
   getUserInitials,
@@ -80,12 +76,6 @@ export function AuthModal({
   const [nameOverride, setNameOverride] = useState<string | null>(null);
   const [dpFailed, setDpFailed] = useState(false);
   const [profileNotice, setProfileNotice] = useState<string | null>(null);
-
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [requiresReauth, setRequiresReauth] = useState(false);
-  const [reauthPassword, setReauthPassword] = useState('');
-  const [deleteLoading, setDeleteLoading] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [accountNotice, setAccountNotice] = useState<string | null>(null);
 
   const [failedAttempts, setFailedAttempts] = useState(0);
@@ -127,10 +117,6 @@ export function AuthModal({
       setIsEditingName(false);
       setNameError(null);
       setProfileNotice(null);
-      setShowDeleteConfirm(false);
-      setRequiresReauth(false);
-      setReauthPassword('');
-      setDeleteError(null);
       setAccountNotice(null);
       return;
     }
@@ -407,10 +393,6 @@ export function AuthModal({
   };
 
   const handleSignOut = async () => {
-    setShowDeleteConfirm(false);
-    setRequiresReauth(false);
-    setReauthPassword('');
-    setDeleteError(null);
     setIsEditingName(false);
     setNameOverride(null);
     setActiveTab('auth');
@@ -420,65 +402,6 @@ export function AuthModal({
     } else {
       await signOut(auth);
       onClose();
-    }
-  };
-
-  const handleDeleteAccount = async () => {
-    if (!user || isAdminUser(user)) return;
-    setDeleteError(null);
-    setDeleteLoading(true);
-
-    try {
-      if (requiresReauth) {
-        if (!user.email) {
-          setDeleteError('Please sign out and sign in again to delete your account.');
-          setDeleteLoading(false);
-          return;
-        }
-        if (!reauthPassword) {
-          setDeleteError('Please enter your password to confirm deletion.');
-          setDeleteLoading(false);
-          return;
-        }
-        const credential = EmailAuthProvider.credential(
-          user.email,
-          reauthPassword
-        );
-        await reauthenticateWithCredential(user, credential);
-      }
-
-      const deletedUid = user.uid;
-      await deleteUser(user);
-
-      try {
-        window.localStorage.removeItem('kaju_collection_local_orders_v1');
-        window.localStorage.removeItem(`kaju_seen_order_updates_${deletedUid}`);
-        window.dispatchEvent(new Event('kaju-orders-updated'));
-      } catch {
-        // Ignore storage cleanup errors
-      }
-
-      setShowDeleteConfirm(false);
-      setRequiresReauth(false);
-      setReauthPassword('');
-      setActiveTab('auth');
-      setMode('login');
-      setAccountNotice('Your account has been permanently deleted.');
-    } catch (err: unknown) {
-      const code =
-        err && typeof err === 'object' && 'code' in err
-          ? String((err as { code?: unknown }).code)
-          : '';
-      if (code === 'auth/requires-recent-login') {
-        setRequiresReauth(true);
-        setDeleteError(
-          'For security, please enter your password below to confirm deleting your account.'
-        );
-      } else {
-        setDeleteError(formatAuthError(err));
-      }
-    } finally {
-      setDeleteLoading(false);
     }
   };
 
@@ -690,7 +613,7 @@ export function AuthModal({
                   />
                 </button>
 
-                {isAdminUser(user) && onOpenAdminPanel && (
+                {isAdminEmail(user) && onOpenAdminPanel && (
                   <button
                     type="button"
                     onClick={() => {
@@ -709,37 +632,9 @@ export function AuthModal({
                           Admin Panel
                         </span>
                         <span className="block text-xs text-gray-500">
-                          Manage dresses, banners &amp; orders
-                        </span>
-                      </span>
-                    </span>
-                    <ChevronRight
-                      className="w-4 h-4 text-gray-400 shrink-0"
-                      aria-hidden="true"
-                    />
-                  </button>
-                )}
-
-                {!isAdminUser(user) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowDeleteConfirm((prev) => !prev);
-                      setDeleteError(null);
-                    }}
-                    className="w-full px-4 py-3.5 min-h-[48px] flex items-center justify-between gap-3 text-left hover:bg-red-50/60 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-red-600"
-                  >
-                    <span className="flex items-center gap-3 min-w-0">
-                      <Trash2
-                        className="w-5 h-5 text-red-600 shrink-0"
-                        aria-hidden="true"
-                      />
-                      <span>
-                        <span className="block text-sm font-semibold text-red-600">
-                          Delete Account
-                        </span>
-                        <span className="block text-xs text-gray-500">
-                          Permanently remove your account
+                          {isAdminUser(user)
+                            ? 'Manage dresses, banners & orders'
+                            : 'Verify admin email to manage store'}
                         </span>
                       </span>
                     </span>
@@ -775,73 +670,6 @@ export function AuthModal({
                   />
                 </button>
               </div>
-
-              {/* Inline Delete Account Confirmation */}
-              {!isAdminUser(user) && showDeleteConfirm && (
-                <div className="bg-red-50 border border-red-200 rounded-xl p-4 space-y-3">
-                  <div>
-                    <p className="text-sm font-bold text-red-800">
-                      Confirm Account Deletion
-                    </p>
-                    <p className="text-xs text-red-700 mt-1">
-                      This will permanently delete your account and cannot be
-                      undone.
-                    </p>
-                  </div>
-
-                  {requiresReauth && (
-                    <div>
-                      <label
-                        htmlFor="delete-reauth-password"
-                        className="block text-xs font-semibold text-gray-800 mb-1"
-                      >
-                        Enter Password to Confirm
-                      </label>
-                      <input
-                        id="delete-reauth-password"
-                        type="password"
-                        value={reauthPassword}
-                        onChange={(e) => setReauthPassword(e.target.value)}
-                        placeholder="Enter your password"
-                        className="w-full px-3 py-2 text-sm bg-white border border-red-300 rounded-md text-gray-900 focus:outline-none focus:border-red-600 focus:ring-1 focus:ring-red-600"
-                      />
-                    </div>
-                  )}
-
-                  {deleteError && (
-                    <p
-                      role="alert"
-                      className="text-xs font-medium text-red-800 bg-white border border-red-200 rounded-md px-3 py-2"
-                    >
-                      {deleteError}
-                    </p>
-                  )}
-
-                  <div className="flex items-center justify-end gap-2">
-                    <button
-                      type="button"
-                      disabled={deleteLoading}
-                      onClick={() => {
-                        setShowDeleteConfirm(false);
-                        setRequiresReauth(false);
-                        setReauthPassword('');
-                        setDeleteError(null);
-                      }}
-                      className="px-3.5 py-2 text-xs font-semibold text-gray-700 bg-white border border-gray-300 hover:bg-gray-50 rounded-md cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      disabled={deleteLoading}
-                      onClick={handleDeleteAccount}
-                      className="px-3.5 py-2 text-xs font-bold text-white bg-red-600 hover:bg-red-700 disabled:opacity-60 rounded-md cursor-pointer"
-                    >
-                      {deleteLoading ? 'Deleting...' : 'Confirm Delete'}
-                    </button>
-                  </div>
-                </div>
-              )}
             </div>
           ) : (
             <>

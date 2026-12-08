@@ -37,7 +37,9 @@
         "rating": { "type": "number" },
         "imageUrl": { "type": "string", "minLength": 1, "maxLength": 500000 },
         "imageUrls": { "type": "array" },
+        "sizes": { "type": "array" },
         "fabric": { "type": "string", "maxLength": 160 },
+        "aboutItem": { "type": "string", "maxLength": 1500 },
         "description": { "type": "string", "maxLength": 1200 },
         "reviewCount": { "type": "number" },
         "inStock": { "type": "boolean" },
@@ -105,6 +107,30 @@
         "status",
         "createdAt"
       ]
+    },
+    "ProductReview": {
+      "title": "ProductReview",
+      "description": "Verified customer rating and review submitted after an order is Delivered",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "productTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "rating": { "type": "number" },
+        "comment": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orderId",
+        "productId",
+        "productTitle",
+        "userId",
+        "customerName",
+        "rating",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -127,6 +153,10 @@
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },
       "description": "Customer orders isolated by userId and managed by verified admin."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/ProductReview" },
+      "description": "Customer product ratings submitted for delivered orders."
     }
   }
 }

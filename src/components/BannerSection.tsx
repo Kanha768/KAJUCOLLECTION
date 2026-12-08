@@ -104,7 +104,7 @@ export function BannerSection({
               }
               aria-hidden={!isActive}
               tabIndex={isActive ? 0 : -1}
-              className={`absolute inset-0 block w-full h-full text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089] transition-all duration-700 ease-out ${
+              className={`absolute inset-0 block w-full h-full text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089] transform-gpu transition-[opacity,transform] duration-500 ease-out ${
                 isActive
                   ? 'opacity-100 translate-x-0 z-10 pointer-events-auto'
                   : isBefore
@@ -117,7 +117,7 @@ export function BannerSection({
                 alt={slide.banner.title}
                 eager={idx === 0}
                 fallbackLabel={slide.banner.title}
-                className="w-full h-full object-cover object-center transition-transform duration-500 group-hover:scale-[1.02]"
+                className="w-full h-full object-cover object-center sm:transition-transform sm:duration-500 sm:group-hover:scale-[1.02]"
               />
               <div className="absolute inset-0 bg-gradient-to-r from-black/75 via-black/35 to-transparent" />
 

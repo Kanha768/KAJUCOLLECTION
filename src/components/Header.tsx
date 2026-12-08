@@ -19,7 +19,7 @@ import {
   getUserPhotoUrl,
 } from '../utils/format';
 
-export type AppView = 'storefront' | 'orders' | 'admin' | 'checkout';
+export type AppView = 'storefront' | 'orders' | 'admin' | 'checkout' | 'product';
 
 interface HeaderProps {
   currentView: AppView;
@@ -93,7 +93,7 @@ export function Header({
 
   return (
     <>
-      <header className="sticky top-0 z-40 bg-white border-b border-gray-200 shadow-2xs">
+      <header className="sticky top-0 z-40 transform-gpu bg-white border-b border-gray-200 shadow-2xs">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-5">
           {/* Left: Mobile 3-Line Menu Button + Brand Logo */}
           <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
@@ -279,7 +279,7 @@ export function Header({
           role="dialog"
           aria-modal="true"
           aria-label="Mobile navigation menu"
-          className="md:hidden fixed inset-0 z-50 flex justify-start bg-black/45 backdrop-blur-xs"
+          className="md:hidden fixed inset-0 z-50 flex justify-start bg-black/50"
           onClick={() => setMobileMenuOpen(false)}
         >
           <div

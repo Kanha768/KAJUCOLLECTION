@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ShoppingCart, X } from 'lucide-react';
-import { DRESS_SIZES, DressSize, Product } from '../types';
-import { calculateDiscountPercent, formatINR } from '../utils/format';
+import { DressSize, Product } from '../types';
+import { calculateDiscountPercent, formatINR, getProductSizes } from '../utils/format';
 import { ResilientImage } from './ResilientImage';
 
 interface SizeSelectModalProps {
@@ -32,6 +32,7 @@ export function SizeSelectModal({
 
   if (!product) return null;
 
+  const availableSizes = getProductSizes(product);
   const discount = calculateDiscountPercent(
     product.originalPrice,
     product.offerPrice
@@ -116,7 +117,7 @@ export function SizeSelectModal({
               Choose a size to add to cart and continue to checkout:
             </p>
             <div className="grid grid-cols-4 gap-2.5">
-              {DRESS_SIZES.map((size) => {
+              {availableSizes.map((size) => {
                 const active = selectedSize === size;
                 return (
                   <button
@@ -143,7 +144,7 @@ export function SizeSelectModal({
                 role="alert"
                 className="text-xs font-semibold text-red-600 mt-2"
               >
-                Please select a size (S, M, L, or XL) to continue.
+                Please select a size ({availableSizes.join(', ')}) to continue.
               </p>
             )}
           </div>
