@@ -185,7 +185,7 @@ export function AuthModal({
       code === 'auth/unauthorized-domain' ||
       msg.includes('unauthorized-domain')
     ) {
-      return 'Google Sign-In is not authorized for this website domain in Firebase yet. Please sign in or create an account with Email & Password above.';
+      return 'Google Sign-In is unavailable on this website right now. Please sign in or create an account with Email & Password above.';
     }
     if (
       code === 'auth/operation-not-allowed' ||
