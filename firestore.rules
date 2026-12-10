@@ -192,7 +192,7 @@ service cloud.firestore {
         (!('trackingUrl' in data) || data.trackingUrl == null || (
           data.trackingUrl is string &&
           data.trackingUrl.size() <= 500 &&
-          data.trackingUrl.matches('^https?://[^\\s]+$')
+          data.trackingUrl.matches('(?i)^https?://[^\\s]+$')
         )) &&
         (!('deliveryHistory' in data) || (
           data.deliveryHistory is list &&

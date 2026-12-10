@@ -136,6 +136,8 @@ export function AdminPanel({
   } | null>(null);
   const [rulesSyncNeeded, setRulesSyncNeeded] = useState(false);
   const [copiedRules, setCopiedRules] = useState(false);
+  const [showFirebaseSetup, setShowFirebaseSetup] = useState(false);
+  const [copiedCurrentDomain, setCopiedCurrentDomain] = useState(false);
 
   // Inline Login form if user is not signed in
   const [loginEmail, setLoginEmail] = useState(ADMIN_EMAIL);
@@ -2192,6 +2194,20 @@ export function AdminPanel({
           )}
           <button
             type="button"
+            onClick={() => setShowFirebaseSetup((prev) => !prev)}
+            aria-expanded={showFirebaseSetup}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-xs font-semibold border rounded-md transition-colors cursor-pointer ${
+              showFirebaseSetup
+                ? 'bg-[#fdf2fa] border-[#9f2089] text-[#9f2089]'
+                : 'bg-white border-gray-300 text-gray-800 hover:bg-gray-50'
+            }`}
+          >
+            <ShieldAlert className="w-4 h-4 text-[#9f2089] shrink-0" aria-hidden="true" />
+            <span>Firebase Setup</span>
+          </button>
+
+          <button
+            type="button"
             onClick={onBackToStore}
             className="px-4 py-2 min-h-[40px] text-xs sm:text-sm font-semibold text-white bg-gray-900 hover:bg-gray-800 rounded-md transition-colors cursor-pointer"
           >
@@ -2274,6 +2290,138 @@ export function AdminPanel({
           </div>
         </div>
       )}
+
+      {showFirebaseSetup && (() => {
+        const currentHost =
+          typeof window !== 'undefined'
+            ? window.location.hostname || window.location.host
+            : '';
+        return (
+          <div className="bg-white border border-[#e7b5df] rounded-xl p-4 sm:p-5 space-y-4 shadow-xs">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-gray-900">
+                  Firebase Console Setup ({FIREBASE_PROJECT_ID})
+                </h2>
+                <p className="text-xs text-gray-600 mt-0.5">
+                  Configure Authorized Domains for Google Sign-In and keep
+                  Firestore Rules published in Firebase Console.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFirebaseSetup(false)}
+                aria-label="Close Firebase Setup panel"
+                className="p-1 text-gray-400 hover:text-gray-700 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="bg-[#F8F8FA] border border-gray-200 rounded-lg p-3.5 space-y-2.5">
+                <p className="text-xs font-bold text-gray-900">
+                  1. Enable Google Sign-In (Authorized Domains)
+                </p>
+                <p className="text-[11px] text-gray-600 leading-relaxed">
+                  Add this domain under Firebase Console → Authentication →
+                  Settings → Authorized domains, and ensure Google is enabled
+                  under Sign-in method:
+                </p>
+                {currentHost && (
+                  <div className="flex items-center gap-1.5">
+                    <code className="flex-1 min-w-0 truncate bg-white border border-gray-200 rounded px-2.5 py-1.5 text-[11px] font-mono text-gray-900 select-all">
+                      {currentHost}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(currentHost);
+                          setCopiedCurrentDomain(true);
+                          window.setTimeout(
+                            () => setCopiedCurrentDomain(false),
+                            2500
+                          );
+                        } catch {
+                          // Clipboard unavailable
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-gray-800 bg-white hover:bg-gray-100 border border-gray-300 rounded cursor-pointer shrink-0"
+                    >
+                      {copiedCurrentDomain ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-[#038D63]" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )}
+                <a
+                  href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/settings`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-[#9f2089] hover:underline"
+                >
+                  <span>Open Authentication Settings</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+
+              <div className="bg-[#F8F8FA] border border-gray-200 rounded-lg p-3.5 space-y-2.5">
+                <p className="text-xs font-bold text-gray-900">
+                  2. Publish Latest Firestore Security Rules
+                </p>
+                <p className="text-[11px] text-gray-600 leading-relaxed">
+                  Copy the latest working rules and paste them into Firebase
+                  Console → Firestore Database → Rules, then click Publish.
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(
+                          latestFirestoreRules
+                        );
+                        setCopiedRules(true);
+                        window.setTimeout(() => setCopiedRules(false), 3000);
+                      } catch {
+                        // Clipboard unavailable
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-[#9f2089] hover:bg-[#821970] rounded-md cursor-pointer"
+                  >
+                    {copiedRules ? (
+                      <Check className="w-3.5 h-3.5" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {copiedRules ? 'Copied Rules!' : 'Copy Full Rules'}
+                    </span>
+                  </button>
+                  <a
+                    href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/firestore/rules`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-[#9f2089] hover:underline"
+                  >
+                    <span>Open Firestore Rules</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Primary Admin Split: Orders Management vs Edit Store */}
       <div className="grid grid-cols-2 sm:inline-flex gap-3">
