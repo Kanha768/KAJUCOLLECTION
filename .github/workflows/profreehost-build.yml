@@ -19,10 +19,10 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Install dependencies
-        run: npm install
+        run: npm install --legacy-peer-deps
 
       - name: Build production bundle
         run: npm run build
@@ -30,13 +30,13 @@ jobs:
       - name: Create profreehost-htdocs.zip
         run: |
           cd dist
-          zip -r ../profreehost-htdocs.zip . -x "*.DS_Store"
+          zip -r "$RUNNER_TEMP/profreehost-htdocs.zip" . -x "*.DS_Store"
 
       - name: Upload build artifact backup
         uses: actions/upload-artifact@v4
         with:
           name: profreehost-htdocs
-          path: profreehost-htdocs.zip
+          path: ${{ runner.temp }}/profreehost-htdocs.zip
 
       - name: Publish profreehost-ready branch
         run: |
@@ -45,7 +45,7 @@ jobs:
           git checkout --orphan profreehost-ready
           git rm -rf . >/dev/null 2>&1 || true
           cp -a dist/. .
-          rm -rf dist node_modules
+          rm -rf dist node_modules htdocs
           git add -A
           git commit -m "chore: build static site for ProFreeHost"
           git push -f origin profreehost-ready
@@ -56,7 +56,7 @@ jobs:
         run: |
           gh release delete profreehost-latest --yes || true
           git push origin :refs/tags/profreehost-latest || true
-          gh release create profreehost-latest profreehost-htdocs.zip \
+          gh release create profreehost-latest "$RUNNER_TEMP/profreehost-htdocs.zip" \
             --target main \
             --title "ProFreeHost Ready Build" \
             --notes "Delete old files inside ProFreeHost htdocs/, then use Upload & Unzip on profreehost-htdocs.zip inside htdocs/."
