@@ -11,9 +11,9 @@
       <stop offset="100%" stop-color="#fdf4fb" />
     </linearGradient>
   </defs>
-  <rect x="0" y="0" width="512" height="512" rx="120" fill="url(#kcBg)" />
-  <circle cx="256" cy="256" r="204" fill="none" stroke="url(#kcGold)" stroke-width="10" stroke-opacity="0.72" />
-  <circle cx="256" cy="256" r="184" fill="none" stroke="#ffffff" stroke-width="3" stroke-opacity="0.32" />
+  <circle cx="256" cy="256" r="250" fill="url(#kcBg)" />
+  <circle cx="256" cy="256" r="210" fill="none" stroke="url(#kcGold)" stroke-width="10" stroke-opacity="0.78" />
+  <circle cx="256" cy="256" r="188" fill="none" stroke="#ffffff" stroke-width="3" stroke-opacity="0.35" />
   <path
     d="M158 158v196M158 256l86-86M192 222l68 132M364 184c-30-22-78-11-92 36-15 51 12 126 92 114"
     fill="none"
