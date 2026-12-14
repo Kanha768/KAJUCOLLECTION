@@ -1,0 +1,29 @@
+{
+  "name": "KAJU COLLECTION — Women's Boutique Dresses",
+  "short_name": "KAJU COLLECTION",
+  "description": "Women's boutique dress store featuring curated ethnic wear, festive silhouettes, and modern dresses.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F5F5F7",
+  "theme_color": "#9f2089",
+  "icons": [
+    {
+      "src": "/favicon-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/favicon-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
