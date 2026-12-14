@@ -73,7 +73,9 @@ export const SEO_CONFIG = {
         priority: '1.0',
       },
     ] satisfies SitemapRouteEntry[],
+    productPathPrefix: '/product/',
     excludedViews: ['admin', 'orders', 'checkout', 'not_found'] as const,
+    excludedPaths: ['/admin', '/orders', '/checkout', '/login'] as const,
   },
 } as const;
 

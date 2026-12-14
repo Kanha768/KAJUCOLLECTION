@@ -1,10 +1,12 @@
 User-agent: *
 Allow: /
+Allow: /product/
 Allow: /assets/
 Allow: /src/assets/
 Disallow: /admin
 Disallow: /checkout
 Disallow: /orders
+Disallow: /login
 Disallow: /*?q=*
 
 Sitemap: https://kajucollection.unaux.com/sitemap.xml

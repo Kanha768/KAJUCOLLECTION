@@ -405,7 +405,7 @@ export function ProductDetailPage({
         </div>
 
         <a
-          href={`/?product=${encodeURIComponent(item.id)}`}
+          href={`/product/${encodeURIComponent(item.id)}`}
           onClick={(e) => {
             e.preventDefault();
             onSelectProduct(item);

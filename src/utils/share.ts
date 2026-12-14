@@ -43,8 +43,8 @@ function getBaseOriginAndPath(): { origin: string; pathname: string } {
 }
 
 export function getStoreShareUrl(): string {
-  const { origin, pathname } = getBaseOriginAndPath();
-  return `${origin}${pathname}`;
+  const { origin } = getBaseOriginAndPath();
+  return `${origin}/`;
 }
 
 export function getCategoryShareUrl(category: string): string {
@@ -55,9 +55,9 @@ export function getCategoryShareUrl(category: string): string {
 }
 
 export function getProductShareUrl(productId: string): string {
-  const { origin, pathname } = getBaseOriginAndPath();
+  const { origin } = getBaseOriginAndPath();
   const encoded = encodeURIComponent(productId);
-  return `${origin}${pathname}?product=${encoded}`;
+  return `${origin}/product/${encoded}`;
 }
 
 function cleanSnippet(text: string | undefined, maxLen = 155): string {

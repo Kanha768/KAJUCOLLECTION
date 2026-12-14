@@ -15,7 +15,18 @@ import {
   User,
 } from 'firebase/auth';
 import {
+  BrowserRouter,
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useMatch,
+  useNavigate,
+} from 'react-router-dom';
+import {
   collection,
+  doc,
+  getDoc,
   limit,
   onSnapshot,
   orderBy,
@@ -151,8 +162,62 @@ interface SeenOrderSnapshot {
   historyCount: number;
 }
 
-function isKnownRootPath(pathname: string): boolean {
-  return pathname === '' || pathname === '/' || pathname === '/index.html';
+function isValidProductDocId(id: string): boolean {
+  return /^[a-zA-Z0-9_-]{1,128}$/.test(id);
+}
+
+function mapFirestoreProduct(id: string, data: Record<string, unknown>): Product {
+  let parsedSizeQuantities: Partial<Record<DressSize, number>> | undefined;
+  if (
+    data.sizeQuantities &&
+    typeof data.sizeQuantities === 'object' &&
+    !Array.isArray(data.sizeQuantities)
+  ) {
+    const rawMap = data.sizeQuantities as Record<string, unknown>;
+    const map: Partial<Record<DressSize, number>> = {};
+    let hasAny = false;
+    for (const s of DRESS_SIZES) {
+      if (typeof rawMap[s] === 'number' && Number.isFinite(rawMap[s])) {
+        map[s] = Math.max(0, Math.floor(rawMap[s] as number));
+        hasAny = true;
+      }
+    }
+    if (hasAny) {
+      parsedSizeQuantities = map;
+    }
+  }
+  return {
+    id,
+    category: String(data.category || ''),
+    title: String(data.title || ''),
+    originalPrice: Number(data.originalPrice) || 0,
+    offerPrice: Number(data.offerPrice) || 0,
+    rating: Number(data.rating) || 0,
+    imageUrl: String(data.imageUrl || ''),
+    imageUrls: Array.isArray(data.imageUrls)
+      ? data.imageUrls.map(String).filter(Boolean).slice(0, 4)
+      : undefined,
+    aboutItem: data.aboutItem ? String(data.aboutItem) : undefined,
+    description: data.description ? String(data.description) : undefined,
+    fabric: data.fabric ? String(data.fabric) : undefined,
+    sizes: Array.isArray(data.sizes)
+      ? data.sizes
+          .map((s) => String(s).trim().toUpperCase())
+          .filter(
+            (s): s is 'S' | 'M' | 'L' | 'XL' =>
+              s === 'S' || s === 'M' || s === 'L' || s === 'XL'
+          )
+      : undefined,
+    sizeQuantities: parsedSizeQuantities,
+    reviewCount:
+      typeof data.reviewCount === 'number' ? data.reviewCount : undefined,
+    inStock: data.inStock !== false,
+    stockQuantity:
+      typeof data.stockQuantity === 'number'
+        ? Math.max(0, Math.floor(data.stockQuantity))
+        : undefined,
+    createdAt: data.createdAt,
+  };
 }
 
 function shouldSkipSplashOnInitialLoad(): boolean {
@@ -168,13 +233,16 @@ function shouldSkipSplashOnInitialLoad(): boolean {
   }
 }
 
-function getProductIdFromLocation(hash: string, search = ''): string | null {
+function getLegacyProductIdFromLocation(
+  hash: string,
+  search = ''
+): string | null {
   if (hash.startsWith('#product=')) {
     const raw = hash.slice('#product='.length);
     try {
-      return decodeURIComponent(raw) || null;
+      return decodeURIComponent(raw).trim() || null;
     } catch {
-      return raw || null;
+      return raw.trim() || null;
     }
   }
   if (search) {
@@ -189,6 +257,30 @@ function getProductIdFromLocation(hash: string, search = ''): string | null {
 }
 
 function StorefrontApp() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const productMatch = useMatch('/product/:productId');
+
+  const routeProductId = useMemo(() => {
+    const raw = productMatch?.params?.productId;
+    if (!raw) return null;
+    try {
+      return decodeURIComponent(raw).trim() || null;
+    } catch {
+      return raw.trim() || null;
+    }
+  }, [productMatch?.params?.productId]);
+
+  const currentView: AppView = useMemo(() => {
+    const p = location.pathname;
+    if (p === '/' || p === '' || p === '/index.html') return 'storefront';
+    if (productMatch) return 'product';
+    if (p === '/checkout') return 'checkout';
+    if (p === '/orders') return 'orders';
+    if (p === '/admin') return 'admin';
+    return 'not_found';
+  }, [location.pathname, productMatch]);
+
   const strictLoggedOutRef = useRef<boolean>(
     (() => {
       try {
@@ -200,38 +292,13 @@ function StorefrontApp() {
   );
   const prevUserUidRef = useRef<string | null>(null);
 
-  const [selectedProductId, setSelectedProductId] = useState<string | null>(
-    () => {
-      if (strictLoggedOutRef.current) return null;
-      return getProductIdFromLocation(
-        window.location.hash,
-        window.location.search
-      );
-    }
-  );
   const [selectedProductSnapshot, setSelectedProductSnapshot] =
     useState<Product | null>(null);
-
-  const [currentView, setCurrentView] = useState<AppView>(() => {
-    if (!isKnownRootPath(window.location.pathname)) {
-      return 'not_found';
-    }
-    if (strictLoggedOutRef.current) {
-      return 'storefront';
-    }
-    if (
-      getProductIdFromLocation(window.location.hash, window.location.search)
-    ) {
-      return 'product';
-    }
-    return window.location.hash === '#admin'
-      ? 'admin'
-      : window.location.hash === '#orders'
-        ? 'orders'
-        : window.location.hash === '#checkout'
-          ? 'checkout'
-          : 'storefront';
-  });
+  const [directProductLookup, setDirectProductLookup] = useState<{
+    id: string;
+    product: Product | null;
+    loading: boolean;
+  } | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [, setProfileVersion] = useState(0);
@@ -403,32 +470,18 @@ function StorefrontApp() {
     setBagOpen(false);
     setWishlistOpen(false);
     setQuickViewProduct(null);
-    setSelectedProductId(null);
     setSelectedProductSnapshot(null);
     setSizePromptState(null);
     setActivePolicy(null);
-    setCurrentView('storefront');
-
-    const cleanUrl = window.location.pathname + window.location.search;
-    try {
-      window.history.replaceState(
-        { view: 'storefront', loggedOut: true },
-        '',
-        cleanUrl
-      );
-      if (pushGuard) {
-        window.history.pushState(
-          { view: 'storefront', loggedOut: true },
-          '',
-          cleanUrl
-        );
-      }
-    } catch {
-      if (window.location.hash) {
-        window.location.hash = '';
+    navigate('/', { replace: true });
+    if (pushGuard) {
+      try {
+        window.history.pushState({ view: 'storefront', loggedOut: true }, '', '/');
+      } catch {
+        // Ignore history errors
       }
     }
-  }, []);
+  }, [navigate]);
 
   const handleGlobalLogout = useCallback(async () => {
     applyStrictLoggedOutCleanup(true);
@@ -500,70 +553,68 @@ function StorefrontApp() {
     return unsubAuth;
   }, [applyStrictLoggedOutCleanup]);
 
+  // Translate legacy hash/query product & view URLs to clean React Router history paths and enforce auth guards
   useEffect(() => {
-    const syncViewFromLocation = () => {
-      if (!isKnownRootPath(window.location.pathname)) {
-        setCurrentView('not_found');
-        return;
-      }
-      const productHashId = getProductIdFromLocation(
-        window.location.hash,
-        window.location.search
-      );
-      const requestedView: AppView =
-        window.location.hash === '#admin'
-          ? 'admin'
-          : window.location.hash === '#orders'
-            ? 'orders'
-            : window.location.hash === '#checkout'
-              ? 'checkout'
-              : productHashId
-                ? 'product'
-                : 'storefront';
+    let strictFlag = strictLoggedOutRef.current;
+    try {
+      strictFlag =
+        strictFlag || window.sessionStorage.getItem(STRICT_LOGOUT_KEY) === '1';
+    } catch {
+      // Ignore storage errors
+    }
 
-      let strictFlag = strictLoggedOutRef.current;
-      try {
-        strictFlag =
-          strictFlag ||
-          window.sessionStorage.getItem(STRICT_LOGOUT_KEY) === '1';
-      } catch {
-        // Ignore storage errors
-      }
+    const legacyProductId = getLegacyProductIdFromLocation(
+      location.hash,
+      location.search
+    );
+    if (legacyProductId) {
+      navigate(`/product/${encodeURIComponent(legacyProductId)}`, {
+        replace: true,
+      });
+      return;
+    }
 
-      const activeUser = auth.currentUser;
-      if (!activeUser && strictFlag && requestedView !== 'storefront') {
-        applyStrictLoggedOutCleanup(false);
-        return;
+    if (location.hash === '#admin') {
+      if (isAdminEmail(auth.currentUser)) {
+        navigate('/admin', { replace: true });
+      } else {
+        navigate('/', { replace: true });
       }
-
-      if (requestedView === 'admin' && !isAdminEmail(activeUser)) {
-        setCurrentView('storefront');
-        const cleanUrl = window.location.pathname + window.location.search;
-        try {
-          window.history.replaceState({ view: 'storefront' }, '', cleanUrl);
-        } catch {
-          window.location.hash = '';
-        }
-        return;
+      return;
+    }
+    if (location.hash === '#orders') {
+      if (auth.currentUser) {
+        navigate('/orders', { replace: true });
+      } else {
+        navigate('/', { replace: true });
       }
+      return;
+    }
+    if (location.hash === '#checkout') {
+      navigate('/checkout', { replace: true });
+      return;
+    }
 
-      if (requestedView === 'orders' && !activeUser) {
-        setCurrentView('storefront');
-        const cleanUrl = window.location.pathname + window.location.search;
-        try {
-          window.history.replaceState({ view: 'storefront' }, '', cleanUrl);
-        } catch {
-          window.location.hash = '';
-        }
-        return;
-      }
+    const activeUser = auth.currentUser;
+    if (
+      !activeUser &&
+      strictFlag &&
+      (currentView === 'admin' ||
+        currentView === 'orders' ||
+        currentView === 'checkout')
+    ) {
+      applyStrictLoggedOutCleanup(false);
+    }
+  }, [
+    location.pathname,
+    location.search,
+    location.hash,
+    currentView,
+    navigate,
+    applyStrictLoggedOutCleanup,
+  ]);
 
-      if (productHashId) {
-        setSelectedProductId(productHashId);
-      }
-      setCurrentView(requestedView);
-    };
-
+  useEffect(() => {
     const handlePageShow = (event: PageTransitionEvent) => {
       let strictFlag = strictLoggedOutRef.current;
       try {
@@ -573,34 +624,47 @@ function StorefrontApp() {
       } catch {
         // Ignore storage errors
       }
-      if ((event.persisted || strictFlag) && !auth.currentUser && strictFlag) {
+      if (
+        (event.persisted || strictFlag) &&
+        !auth.currentUser &&
+        strictFlag &&
+        (location.pathname === '/admin' ||
+          location.pathname === '/orders' ||
+          location.pathname === '/checkout')
+      ) {
         applyStrictLoggedOutCleanup(false);
       }
     };
 
-    window.addEventListener('hashchange', syncViewFromLocation);
-    window.addEventListener('popstate', syncViewFromLocation);
     window.addEventListener('pageshow', handlePageShow);
     return () => {
-      window.removeEventListener('hashchange', syncViewFromLocation);
-      window.removeEventListener('popstate', syncViewFromLocation);
       window.removeEventListener('pageshow', handlePageShow);
     };
-  }, [applyStrictLoggedOutCleanup]);
+  }, [location.pathname, applyStrictLoggedOutCleanup]);
 
   // Enforce protected route access once Firebase auth state settles
   useEffect(() => {
     if (!authReady) return;
     if (currentView === 'orders' && !user) {
-      setCurrentView('storefront');
-      const cleanUrl = window.location.pathname + window.location.search;
-      try {
-        window.history.replaceState({ view: 'storefront' }, '', cleanUrl);
-      } catch {
-        window.location.hash = '';
-      }
+      navigate('/', { replace: true });
+      return;
     }
-  }, [authReady, user, currentView]);
+    if (currentView === 'admin' && !isAdminEmail(user)) {
+      navigate('/', { replace: true });
+    }
+  }, [authReady, user, currentView, navigate]);
+
+  // Sync category filter from URL query parameter on storefront
+  useEffect(() => {
+    if (currentView !== 'storefront') return;
+    try {
+      const urlCat =
+        new URLSearchParams(location.search).get('category')?.trim() || 'all';
+      setSelectedCategory(urlCat);
+    } catch {
+      // Ignore malformed search query
+    }
+  }, [currentView, location.search]);
 
   // Watch customer order delivery history updates (real-time + 30s check) and send website notifications
   useEffect(() => {
@@ -966,7 +1030,7 @@ function StorefrontApp() {
               );
               browserNotif.onclick = () => {
                 window.focus();
-                setCurrentView('admin');
+                navigate('/admin');
                 browserNotif.close();
               };
             } catch {
@@ -1104,64 +1168,9 @@ function StorefrontApp() {
       q,
       (snap) => {
         setProducts(
-          snap.docs.map((d) => {
-            const data = d.data();
-            let parsedSizeQuantities: Partial<Record<DressSize, number>> | undefined;
-            if (
-              data.sizeQuantities &&
-              typeof data.sizeQuantities === 'object' &&
-              !Array.isArray(data.sizeQuantities)
-            ) {
-              const rawMap = data.sizeQuantities as Record<string, unknown>;
-              const map: Partial<Record<DressSize, number>> = {};
-              let hasAny = false;
-              for (const s of DRESS_SIZES) {
-                if (typeof rawMap[s] === 'number' && Number.isFinite(rawMap[s])) {
-                  map[s] = Math.max(0, Math.floor(rawMap[s] as number));
-                  hasAny = true;
-                }
-              }
-              if (hasAny) {
-                parsedSizeQuantities = map;
-              }
-            }
-            return {
-              id: d.id,
-              category: String(data.category || ''),
-              title: String(data.title || ''),
-              originalPrice: Number(data.originalPrice) || 0,
-              offerPrice: Number(data.offerPrice) || 0,
-              rating: Number(data.rating) || 0,
-              imageUrl: String(data.imageUrl || ''),
-              imageUrls: Array.isArray(data.imageUrls)
-                ? data.imageUrls.map(String).filter(Boolean).slice(0, 4)
-                : undefined,
-              aboutItem: data.aboutItem ? String(data.aboutItem) : undefined,
-              description: data.description
-                ? String(data.description)
-                : undefined,
-              fabric: data.fabric ? String(data.fabric) : undefined,
-              sizes: Array.isArray(data.sizes)
-                ? data.sizes
-                    .map((s) => String(s).trim().toUpperCase())
-                    .filter(
-                      (s): s is 'S' | 'M' | 'L' | 'XL' =>
-                        s === 'S' || s === 'M' || s === 'L' || s === 'XL'
-                    )
-                : undefined,
-              sizeQuantities: parsedSizeQuantities,
-              reviewCount:
-                typeof data.reviewCount === 'number'
-                  ? data.reviewCount
-                  : undefined,
-              inStock: data.inStock !== false,
-              stockQuantity:
-                typeof data.stockQuantity === 'number'
-                  ? Math.max(0, Math.floor(data.stockQuantity))
-                  : undefined,
-              createdAt: data.createdAt,
-            };
-          })
+          snap.docs.map((d) =>
+            mapFirestoreProduct(d.id, d.data() as Record<string, unknown>)
+          )
         );
         setProductsLoading(false);
       },
@@ -1359,15 +1368,95 @@ function StorefrontApp() {
     [quickViewProduct, products]
   );
 
+  // Direct Firestore lookup by document ID for /product/:productId deep links & refreshes
+  useEffect(() => {
+    if (!routeProductId) {
+      setDirectProductLookup(null);
+      return;
+    }
+
+    if (products.some((p) => p.id === routeProductId)) {
+      setDirectProductLookup(null);
+      return;
+    }
+
+    if (!isValidProductDocId(routeProductId)) {
+      setDirectProductLookup({
+        id: routeProductId,
+        product: null,
+        loading: false,
+      });
+      return;
+    }
+
+    let cancelled = false;
+    setDirectProductLookup({
+      id: routeProductId,
+      product: null,
+      loading: true,
+    });
+
+    getDoc(doc(db, 'products', routeProductId))
+      .then((snap) => {
+        if (cancelled) return;
+        if (snap.exists()) {
+          setDirectProductLookup({
+            id: routeProductId,
+            product: mapFirestoreProduct(
+              snap.id,
+              snap.data() as Record<string, unknown>
+            ),
+            loading: false,
+          });
+        } else {
+          setDirectProductLookup({
+            id: routeProductId,
+            product: null,
+            loading: false,
+          });
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setDirectProductLookup({
+          id: routeProductId,
+          product: null,
+          loading: false,
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [routeProductId, products]);
+
   const liveSelectedProduct = useMemo(() => {
-    if (!selectedProductId) return selectedProductSnapshot;
-    return (
-      products.find((p) => p.id === selectedProductId) ??
-      (selectedProductSnapshot?.id === selectedProductId
-        ? selectedProductSnapshot
-        : null)
-    );
-  }, [products, selectedProductId, selectedProductSnapshot]);
+    if (!routeProductId) return null;
+    const fromList = products.find((p) => p.id === routeProductId);
+    if (fromList) return fromList;
+    if (
+      directProductLookup?.id === routeProductId &&
+      directProductLookup.product
+    ) {
+      return directProductLookup.product;
+    }
+    if (selectedProductSnapshot?.id === routeProductId) {
+      return selectedProductSnapshot;
+    }
+    return null;
+  }, [
+    routeProductId,
+    products,
+    directProductLookup,
+    selectedProductSnapshot,
+  ]);
+
+  const isSelectedProductLoading =
+    Boolean(routeProductId) &&
+    !liveSelectedProduct &&
+    (productsLoading ||
+      directProductLookup?.id !== routeProductId ||
+      directProductLookup.loading);
 
   useEffect(() => {
     updateDynamicSeo({
@@ -1410,20 +1499,15 @@ function StorefrontApp() {
 
   const handleOpenProductPage = (product: Product) => {
     clearStrictLogoutForGuestAction();
-    setSelectedProductId(product.id);
     setSelectedProductSnapshot(product);
     setQuickViewProduct(null);
-    setCurrentView('product');
-    const targetHash = `#product=${encodeURIComponent(product.id)}`;
-    if (window.location.hash !== targetHash) {
-      window.location.hash = targetHash;
-    }
+    navigate(`/product/${encodeURIComponent(product.id)}`);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleNavigate = (view: AppView) => {
     if (view === 'admin' && !isAdminEmail(auth.currentUser)) {
-      setCurrentView('storefront');
+      navigate('/');
       return;
     }
     if (view === 'orders' && !auth.currentUser) {
@@ -1433,31 +1517,37 @@ function StorefrontApp() {
     if (view === 'checkout') {
       clearStrictLogoutForGuestAction();
     }
-    setCurrentView(view);
-    const targetHash =
+    const targetPath =
       view === 'admin'
-        ? '#admin'
+        ? '/admin'
         : view === 'orders'
-          ? '#orders'
+          ? '/orders'
           : view === 'checkout'
-            ? '#checkout'
-            : view === 'product' && selectedProductId
-              ? `#product=${encodeURIComponent(selectedProductId)}`
-              : '';
-    if (!isKnownRootPath(window.location.pathname)) {
-      try {
-        window.history.pushState({ view }, '', `/${targetHash}`);
-      } catch {
-        window.location.hash = targetHash;
-      }
-    } else if (window.location.hash !== targetHash) {
-      window.location.hash = targetHash;
-    }
+            ? '/checkout'
+            : view === 'product' && routeProductId
+              ? `/product/${encodeURIComponent(routeProductId)}`
+              : '/';
+    navigate(targetPath);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleSelectCategory = useCallback(
+    (category: string) => {
+      const nextCat = (category || 'all').trim() || 'all';
+      setSelectedCategory(nextCat);
+      const targetUrl =
+        nextCat.toLowerCase() === 'all'
+          ? '/'
+          : `/?category=${encodeURIComponent(nextCat)}`;
+      if (`${location.pathname}${location.search}` !== targetUrl) {
+        navigate(targetUrl);
+      }
+    },
+    [location.pathname, location.search, navigate]
+  );
+
   const handleBannerCategoryClick = (category: string) => {
-    setSelectedCategory(category || 'all');
+    handleSelectCategory(category || 'all');
     const catalogEl = document.getElementById('dress-catalog');
     if (catalogEl) {
       catalogEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1623,6 +1713,9 @@ function StorefrontApp() {
     setSelectedCategory('all');
     setSearchQuery('');
     setSortBy('relevance');
+    if (location.pathname !== '/' || location.search) {
+      navigate('/');
+    }
   };
 
   return (
@@ -1631,23 +1724,6 @@ function StorefrontApp() {
         <SplashScreen
           onComplete={() => {
             setShowSplash(false);
-            if (
-              !(window.location.hash === '#admin' && isAdminEmail(auth.currentUser)) &&
-              !getProductIdFromLocation(
-                window.location.hash,
-                window.location.search
-              )
-            ) {
-              setCurrentView('storefront');
-              const cleanUrl = window.location.pathname + window.location.search;
-              try {
-                window.history.replaceState({ view: 'storefront' }, '', cleanUrl);
-              } catch {
-                if (window.location.hash) {
-                  window.location.hash = '';
-                }
-              }
-            }
           }}
         />
       )}
@@ -1674,7 +1750,7 @@ function StorefrontApp() {
         <CategoryFilterBar
           categories={categories}
           selectedCategory={selectedCategory}
-          onSelectCategory={setSelectedCategory}
+          onSelectCategory={handleSelectCategory}
         />
       )}
 
@@ -1698,226 +1774,262 @@ function StorefrontApp() {
             </div>
           }
         >
-        {currentView === 'not_found' ? (
-          <section className="max-w-xl mx-auto px-4 py-16 text-center space-y-5">
-            <div className="bg-white border border-gray-200 rounded-2xl p-8 sm:p-10 shadow-xs space-y-4">
-              <p className="text-xs font-extrabold uppercase tracking-widest text-[#9f2089]">
-                Error 404
-              </p>
-              <h1 className="text-2xl sm:text-3xl font-extrabold text-gray-900">
-                Page Not Found
-              </h1>
-              <p className="text-sm text-gray-600 leading-relaxed">
-                The page you requested does not exist or may have been moved.
-                Explore our curated women&apos;s Kurtis, Sarees, Gowns, and
-                festive dresses.
-              </p>
-              <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
-                <a
-                  href="/"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    handleResetFilters();
-                    handleNavigate('storefront');
-                  }}
-                  className="inline-block px-5 py-2.5 text-sm font-bold text-white bg-[#9f2089] hover:bg-[#821970] rounded-md transition-colors cursor-pointer"
-                >
-                  Back to Home Storefront
-                </a>
-              </div>
-            </div>
-          </section>
-        ) : currentView === 'admin' ? (
-          <AdminPanel
-            user={user}
-            authReady={authReady}
-            categories={categories}
-            banners={allBanners.length > 0 ? allBanners : banners}
-            products={products}
-            coupons={coupons}
-            reviews={allReviews}
-            onBackToStore={() => handleNavigate('storefront')}
-          />
-        ) : currentView === 'checkout' ? (
-          <CheckoutPage
-            user={user}
-            items={liveBagItems}
-            products={products}
-            coupons={coupons}
-            onUpdateQuantity={handleUpdateQuantity}
-            onRemoveItem={handleRemoveItem}
-            onClearBag={() => setBagItems([])}
-            onBackToStore={() => handleNavigate('storefront')}
-            onViewOrders={() => handleNavigate('orders')}
-            onRequestAuth={(mode = 'login') => {
-              setAuthModalMode(mode);
-              setAuthCloseOnSuccess(true);
-              setAuthModalOpen(true);
-            }}
-          />
-        ) : currentView === 'orders' ? (
-          <section className="max-w-4xl mx-auto px-3 sm:px-6 lg:px-8 py-8 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-200 pb-4">
-              <div>
-                <h1 className="text-2xl sm:text-3xl font-extrabold text-gray-900">
-                  My Order History
-                </h1>
-                <p className="text-xs sm:text-sm text-gray-500 mt-0.5">
-                  {user
-                    ? `Lifetime orders for ${user.email}`
-                    : 'View orders on this device or sign in for lifetime history'}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => handleNavigate('storefront')}
-                className="px-4 py-2 text-xs sm:text-sm font-semibold text-[#9f2089] border border-[#9f2089] hover:bg-[#fdf2fa] rounded-md w-fit cursor-pointer"
-              >
-                Continue Shopping
-              </button>
-            </div>
-            <OrderHistoryList
-              user={user}
-              onRequestLogin={() => setAuthModalOpen(true)}
-              onStartShopping={() => handleNavigate('storefront')}
-            />
-          </section>
-        ) : currentView === 'product' ? (
-          liveSelectedProduct ? (
-            <ProductDetailPage
-              product={liveSelectedProduct}
-              allProducts={products}
-              coupons={coupons}
-              reviews={allReviews}
-              isWishlisted={wishlistIds.has(liveSelectedProduct.id)}
-              wishlistIds={wishlistIds}
-              onToggleWishlist={handleToggleWishlist}
-              onAddToBag={handleAddToBag}
-              onBuyNow={handleAddAndGoToCheckout}
-              onOpenBag={() => setBagOpen(true)}
-              onSelectProduct={handleOpenProductPage}
-              onNavigateHome={(category = 'all') => {
-                setSelectedCategory(category);
-                handleNavigate('storefront');
-              }}
-            />
-          ) : productsLoading ? (
-            <div className="max-w-7xl mx-auto px-4 py-10">
-              <div className="bg-white border border-gray-200 rounded-xl p-6 animate-pulse space-y-4">
-                <div className="aspect-[4/4.6] max-w-md mx-auto bg-gray-200 rounded-lg" />
-                <div className="h-5 w-2/3 bg-gray-200 rounded" />
-                <div className="h-6 w-1/3 bg-gray-200 rounded" />
-              </div>
-            </div>
-          ) : (
-            <section className="max-w-lg mx-auto px-4 py-16 text-center space-y-4">
-              <h1 className="text-xl font-bold text-gray-900">
-                Dress Not Found
-              </h1>
-              <p className="text-sm text-gray-600">
-                This item may no longer be available in our catalog.
-              </p>
-              <button
-                type="button"
-                onClick={() => handleNavigate('storefront')}
-                className="px-5 py-2.5 text-sm font-bold text-white bg-[#9f2089] hover:bg-[#821970] rounded-md cursor-pointer"
-              >
-                Browse All Dresses
-              </button>
-            </section>
-          )
-        ) : (
-          <>
-            <BannerSection
-              banners={banners}
-              loading={bannersLoading}
-              onSelectCategory={handleBannerCategoryClick}
-            />
+          <Routes>
+            <Route
+              path="/"
+              element={
+                <>
+                  <BannerSection
+                    banners={banners}
+                    loading={bannersLoading}
+                    onSelectCategory={handleBannerCategoryClick}
+                  />
 
-            <TrustStrip />
+                  <TrustStrip />
 
-            <div id="dress-catalog" className="scroll-mt-20">
-              <SortBar
-                selectedCategory={selectedCategory}
-                searchQuery={searchQuery}
-                sortBy={sortBy}
-                onSortChange={setSortBy}
-                resultCount={displayedProducts.length}
-                onResetFilters={handleResetFilters}
-              />
+                  <div id="dress-catalog" className="scroll-mt-20">
+                    <SortBar
+                      selectedCategory={selectedCategory}
+                      searchQuery={searchQuery}
+                      sortBy={sortBy}
+                      onSortChange={setSortBy}
+                      resultCount={displayedProducts.length}
+                      onResetFilters={handleResetFilters}
+                    />
 
-              <section
-                aria-label="Women's dresses"
-                className="max-w-7xl mx-auto px-0 sm:px-6 lg:px-8 pb-10 sm:pb-14"
-              >
-                {productsLoading ? (
-                  <div className="grid grid-cols-2 gap-px bg-gray-200 border-y border-gray-200 sm:border-0 sm:bg-transparent sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 sm:gap-4">
-                    {Array.from({ length: 6 }).map((_, idx) => (
-                      <div
-                        key={idx}
-                        className="bg-white border-0 sm:border sm:border-gray-200 rounded-none sm:rounded-xl overflow-hidden animate-pulse"
-                      >
-                        <div className="aspect-[4/4.6] sm:aspect-[3/4] bg-gray-200" />
-                        <div className="p-2.5 sm:p-3.5 space-y-2">
-                          <div className="h-3.5 w-4/5 bg-gray-200 rounded" />
-                          <div className="h-4 w-1/3 bg-gray-200 rounded" />
-                          <div className="h-4 w-12 bg-gray-200 rounded-full" />
+                    <section
+                      aria-label="Women's dresses"
+                      className="max-w-7xl mx-auto px-0 sm:px-6 lg:px-8 pb-10 sm:pb-14"
+                    >
+                      {productsLoading ? (
+                        <div className="grid grid-cols-2 gap-px bg-gray-200 border-y border-gray-200 sm:border-0 sm:bg-transparent sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 sm:gap-4">
+                          {Array.from({ length: 6 }).map((_, idx) => (
+                            <div
+                              key={idx}
+                              className="bg-white border-0 sm:border sm:border-gray-200 rounded-none sm:rounded-xl overflow-hidden animate-pulse"
+                            >
+                              <div className="aspect-[4/4.6] sm:aspect-[3/4] bg-gray-200" />
+                              <div className="p-2.5 sm:p-3.5 space-y-2">
+                                <div className="h-3.5 w-4/5 bg-gray-200 rounded" />
+                                <div className="h-4 w-1/3 bg-gray-200 rounded" />
+                                <div className="h-4 w-12 bg-gray-200 rounded-full" />
+                              </div>
+                            </div>
+                          ))}
                         </div>
-                      </div>
-                    ))}
+                      ) : displayedProducts.length === 0 ? (
+                        <div className="mx-3 sm:mx-0 bg-white border border-gray-200 rounded-xl p-10 sm:p-14 text-center space-y-3">
+                          <h3 className="text-xl sm:text-2xl font-bold text-gray-900">
+                            {searchQuery.trim()
+                              ? `No dresses matched "${searchQuery.trim()}"`
+                              : selectedCategory === 'all'
+                                ? 'Collection Coming Soon'
+                                : `No dresses found in "${selectedCategory}"`}
+                          </h3>
+                          <p className="text-sm text-gray-500 max-w-md mx-auto">
+                            {searchQuery.trim() ||
+                            selectedCategory !== 'all' ||
+                            sortBy === 'top_rated'
+                              ? 'Try clearing your search or filter to explore all women’s dresses.'
+                              : 'Our newest dresses are being curated. Sign in as the store administrator to add categories and dresses.'}
+                          </p>
+                          {(searchQuery.trim() ||
+                            selectedCategory !== 'all' ||
+                            sortBy !== 'relevance') && (
+                            <button
+                              type="button"
+                              onClick={handleResetFilters}
+                              className="mt-2 px-5 py-2.5 text-sm font-bold text-white bg-[#9f2089] hover:bg-[#821970] rounded-md transition-colors cursor-pointer"
+                            >
+                              Show All Dresses
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 gap-px bg-gray-200 border-y border-gray-200 sm:border-0 sm:bg-transparent sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 sm:gap-4">
+                          {displayedProducts.map((product) => {
+                            const liveStats = liveRatingByProductId.get(
+                              product.id
+                            );
+                            return (
+                              <ProductCard
+                                key={product.id}
+                                product={product}
+                                coupons={coupons}
+                                liveRating={liveStats?.rating}
+                                liveReviewCount={liveStats?.count}
+                                isWishlisted={wishlistIds.has(product.id)}
+                                onToggleWishlist={handleToggleWishlist}
+                                onRequestSize={(p) =>
+                                  setSizePromptState({ product: p })
+                                }
+                                onQuickView={handleOpenProductPage}
+                              />
+                            );
+                          })}
+                        </div>
+                      )}
+                    </section>
                   </div>
-                ) : displayedProducts.length === 0 ? (
-                  <div className="mx-3 sm:mx-0 bg-white border border-gray-200 rounded-xl p-10 sm:p-14 text-center space-y-3">
-                    <h3 className="text-xl sm:text-2xl font-bold text-gray-900">
-                      {searchQuery.trim()
-                        ? `No dresses matched "${searchQuery.trim()}"`
-                        : selectedCategory === 'all'
-                          ? 'Collection Coming Soon'
-                          : `No dresses found in "${selectedCategory}"`}
-                    </h3>
-                    <p className="text-sm text-gray-500 max-w-md mx-auto">
-                      {searchQuery.trim() || selectedCategory !== 'all' || sortBy === 'top_rated'
-                        ? 'Try clearing your search or filter to explore all women’s dresses.'
-                        : 'Our newest dresses are being curated. Sign in as the store administrator to add categories and dresses.'}
-                    </p>
-                    {(searchQuery.trim() ||
-                      selectedCategory !== 'all' ||
-                      sortBy !== 'relevance') && (
-                      <button
-                        type="button"
-                        onClick={handleResetFilters}
-                        className="mt-2 px-5 py-2.5 text-sm font-bold text-white bg-[#9f2089] hover:bg-[#821970] rounded-md transition-colors cursor-pointer"
-                      >
-                        Show All Dresses
-                      </button>
-                    )}
+                </>
+              }
+            />
+            <Route
+              path="/index.html"
+              element={<Navigate to={`/${location.search}`} replace />}
+            />
+            <Route
+              path="/product/:productId"
+              element={
+                liveSelectedProduct ? (
+                  <ProductDetailPage
+                    key={liveSelectedProduct.id}
+                    product={liveSelectedProduct}
+                    allProducts={products}
+                    coupons={coupons}
+                    reviews={allReviews}
+                    isWishlisted={wishlistIds.has(liveSelectedProduct.id)}
+                    wishlistIds={wishlistIds}
+                    onToggleWishlist={handleToggleWishlist}
+                    onAddToBag={handleAddToBag}
+                    onBuyNow={handleAddAndGoToCheckout}
+                    onOpenBag={() => setBagOpen(true)}
+                    onSelectProduct={handleOpenProductPage}
+                    onNavigateHome={(category = 'all') => {
+                      handleSelectCategory(category);
+                    }}
+                  />
+                ) : isSelectedProductLoading ? (
+                  <div className="max-w-7xl mx-auto px-4 py-10">
+                    <div className="bg-white border border-gray-200 rounded-xl p-6 animate-pulse space-y-4">
+                      <div className="aspect-[4/4.6] max-w-md mx-auto bg-gray-200 rounded-lg" />
+                      <div className="h-5 w-2/3 bg-gray-200 rounded" />
+                      <div className="h-6 w-1/3 bg-gray-200 rounded" />
+                    </div>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-2 gap-px bg-gray-200 border-y border-gray-200 sm:border-0 sm:bg-transparent sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 sm:gap-4">
-                    {displayedProducts.map((product) => {
-                      const liveStats = liveRatingByProductId.get(product.id);
-                      return (
-                        <ProductCard
-                          key={product.id}
-                          product={product}
-                          coupons={coupons}
-                          liveRating={liveStats?.rating}
-                          liveReviewCount={liveStats?.count}
-                          isWishlisted={wishlistIds.has(product.id)}
-                          onToggleWishlist={handleToggleWishlist}
-                          onRequestSize={(p) =>
-                            setSizePromptState({ product: p })
-                          }
-                          onQuickView={handleOpenProductPage}
-                        />
-                      );
-                    })}
+                  <section className="max-w-lg mx-auto px-4 py-16 text-center space-y-4">
+                    <h1 className="text-xl font-bold text-gray-900">
+                      Dress Not Found
+                    </h1>
+                    <p className="text-sm text-gray-600">
+                      This item may no longer be available in our catalog.
+                    </p>
+                    <a
+                      href="/"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        handleNavigate('storefront');
+                      }}
+                      className="inline-block px-5 py-2.5 text-sm font-bold text-white bg-[#9f2089] hover:bg-[#821970] rounded-md cursor-pointer"
+                    >
+                      Browse All Dresses
+                    </a>
+                  </section>
+                )
+              }
+            />
+            <Route
+              path="/checkout"
+              element={
+                <CheckoutPage
+                  user={user}
+                  items={liveBagItems}
+                  products={products}
+                  coupons={coupons}
+                  onUpdateQuantity={handleUpdateQuantity}
+                  onRemoveItem={handleRemoveItem}
+                  onClearBag={() => setBagItems([])}
+                  onBackToStore={() => handleNavigate('storefront')}
+                  onViewOrders={() => handleNavigate('orders')}
+                  onRequestAuth={(mode = 'login') => {
+                    setAuthModalMode(mode);
+                    setAuthCloseOnSuccess(true);
+                    setAuthModalOpen(true);
+                  }}
+                />
+              }
+            />
+            <Route
+              path="/orders"
+              element={
+                <section className="max-w-4xl mx-auto px-3 sm:px-6 lg:px-8 py-8 space-y-5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-200 pb-4">
+                    <div>
+                      <h1 className="text-2xl sm:text-3xl font-extrabold text-gray-900">
+                        My Order History
+                      </h1>
+                      <p className="text-xs sm:text-sm text-gray-500 mt-0.5">
+                        {user
+                          ? `Lifetime orders for ${user.email}`
+                          : 'View orders on this device or sign in for lifetime history'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleNavigate('storefront')}
+                      className="px-4 py-2 text-xs sm:text-sm font-semibold text-[#9f2089] border border-[#9f2089] hover:bg-[#fdf2fa] rounded-md w-fit cursor-pointer"
+                    >
+                      Continue Shopping
+                    </button>
                   </div>
-                )}
-              </section>
-            </div>
-          </>
-        )}
+                  <OrderHistoryList
+                    user={user}
+                    onRequestLogin={() => setAuthModalOpen(true)}
+                    onStartShopping={() => handleNavigate('storefront')}
+                  />
+                </section>
+              }
+            />
+            <Route
+              path="/admin"
+              element={
+                <AdminPanel
+                  user={user}
+                  authReady={authReady}
+                  categories={categories}
+                  banners={allBanners.length > 0 ? allBanners : banners}
+                  products={products}
+                  coupons={coupons}
+                  reviews={allReviews}
+                  onBackToStore={() => handleNavigate('storefront')}
+                />
+              }
+            />
+            <Route
+              path="*"
+              element={
+                <section className="max-w-xl mx-auto px-4 py-16 text-center space-y-5">
+                  <div className="bg-white border border-gray-200 rounded-2xl p-8 sm:p-10 shadow-xs space-y-4">
+                    <p className="text-xs font-extrabold uppercase tracking-widest text-[#9f2089]">
+                      Error 404
+                    </p>
+                    <h1 className="text-2xl sm:text-3xl font-extrabold text-gray-900">
+                      Page Not Found
+                    </h1>
+                    <p className="text-sm text-gray-600 leading-relaxed">
+                      The page you requested does not exist or may have been
+                      moved. Explore our curated women&apos;s Kurtis, Sarees,
+                      Gowns, and festive dresses.
+                    </p>
+                    <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+                      <a
+                        href="/"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          handleResetFilters();
+                          handleNavigate('storefront');
+                        }}
+                        className="inline-block px-5 py-2.5 text-sm font-bold text-white bg-[#9f2089] hover:bg-[#821970] rounded-md transition-colors cursor-pointer"
+                      >
+                        Back to Home Storefront
+                      </a>
+                    </div>
+                  </div>
+                </section>
+              }
+            />
+          </Routes>
         </Suspense>
       </main>
 
@@ -2409,7 +2521,9 @@ function StorefrontApp() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <StorefrontApp />
+      <BrowserRouter>
+        <StorefrontApp />
+      </BrowserRouter>
     </ErrorBoundary>
   );
 }

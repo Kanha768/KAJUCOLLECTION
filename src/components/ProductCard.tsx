@@ -79,7 +79,7 @@ export const ProductCard = memo(function ProductCard({
       {/* Product Image */}
       <div className="relative aspect-[4/4.6] sm:aspect-[3/4] w-full bg-white sm:bg-[#F5F5F7] overflow-hidden">
         <a
-          href={`/?product=${encodeURIComponent(product.id)}`}
+          href={`/product/${encodeURIComponent(product.id)}`}
           onClick={(e) => {
             e.preventDefault();
             onQuickView(product);
@@ -184,7 +184,7 @@ export const ProductCard = memo(function ProductCard({
       {/* Product Details */}
       <div className="px-2.5 pt-2 pb-3 sm:p-3.5 flex-1 flex flex-col">
         <a
-          href={`/?product=${encodeURIComponent(product.id)}`}
+          href={`/product/${encodeURIComponent(product.id)}`}
           onClick={(e) => {
             e.preventDefault();
             onQuickView(product);
