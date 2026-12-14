@@ -4,6 +4,7 @@ import {
   Heart,
   MapPin,
   RotateCcw,
+  Share2,
   ShieldCheck,
   ShoppingCart,
   Star,
@@ -20,7 +21,9 @@ import {
   isProductOutOfStock,
   isSizeOutOfStock,
 } from '../utils/format';
+import { buildProductSharePayload, SharePayload } from '../utils/share';
 import { ResilientImage } from './ResilientImage';
+import { ShareSheetModal } from './ShareSheetModal';
 
 interface ProductQuickViewModalProps {
   product: Product | null;
@@ -50,6 +53,7 @@ export function ProductQuickViewModal({
     message: string;
   } | null>(null);
   const [justAdded, setJustAdded] = useState(false);
+  const [sharePayload, setSharePayload] = useState<SharePayload | null>(null);
 
   useEffect(() => {
     if (!product) return;
@@ -58,6 +62,7 @@ export function ProductQuickViewModal({
     setActiveImgIdx(0);
     setPinStatus(null);
     setJustAdded(false);
+    setSharePayload(null);
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -170,22 +175,34 @@ export function ProductQuickViewModal({
                   {discountPercent}% OFF
                 </span>
               )}
-              <button
-                type="button"
-                onClick={() => onToggleWishlist(product)}
-                aria-label={
-                  isWishlisted ? 'Remove from wishlist' : 'Save to wishlist'
-                }
-                className="absolute top-3 right-3 w-10 h-10 rounded-full bg-white/95 hover:bg-white shadow-md flex items-center justify-center cursor-pointer"
-              >
-                <Heart
-                  className={`w-5 h-5 ${
-                    isWishlisted
-                      ? 'fill-[#9f2089] text-[#9f2089]'
-                      : 'text-gray-700'
-                  }`}
-                />
-              </button>
+              <div className="absolute top-3 right-3 flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={() => onToggleWishlist(product)}
+                  aria-label={
+                    isWishlisted ? 'Remove from wishlist' : 'Save to wishlist'
+                  }
+                  className="w-10 h-10 rounded-full bg-white/95 hover:bg-white shadow-md flex items-center justify-center cursor-pointer"
+                >
+                  <Heart
+                    className={`w-5 h-5 ${
+                      isWishlisted
+                        ? 'fill-[#9f2089] text-[#9f2089]'
+                        : 'text-gray-700'
+                    }`}
+                  />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSharePayload(buildProductSharePayload(product, reviews))
+                  }
+                  aria-label="Share product with photo, rating and description"
+                  className="w-10 h-10 rounded-full bg-white/95 hover:bg-white shadow-md flex items-center justify-center text-gray-700 hover:text-[#9f2089] cursor-pointer"
+                >
+                  <Share2 className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             {images.length > 1 && (
@@ -465,6 +482,11 @@ export function ProductQuickViewModal({
           </div>
         </div>
       </div>
+
+      <ShareSheetModal
+        payload={sharePayload}
+        onClose={() => setSharePayload(null)}
+      />
     </div>
   );
 }

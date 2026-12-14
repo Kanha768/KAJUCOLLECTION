@@ -34,7 +34,9 @@ import {
   isProductOutOfStock,
   isSizeOutOfStock,
 } from '../utils/format';
+import { buildProductSharePayload, SharePayload } from '../utils/share';
 import { ResilientImage } from './ResilientImage';
+import { ShareSheetModal } from './ShareSheetModal';
 
 interface ProductDetailPageProps {
   product: Product;
@@ -75,7 +77,7 @@ export function ProductDetailPage({
   const [showSizeGuide, setShowSizeGuide] = useState(false);
   const [justAdded, setJustAdded] = useState(false);
   const [showOfferDetails, setShowOfferDetails] = useState(false);
-  const [shareCopied, setShareCopied] = useState(false);
+  const [sharePayload, setSharePayload] = useState<SharePayload | null>(null);
   const [pinCode, setPinCode] = useState('');
   const [pinStatus, setPinStatus] = useState<{
     valid: boolean;
@@ -93,7 +95,7 @@ export function ProductDetailPage({
     setShowSizeGuide(false);
     setJustAdded(false);
     setShowOfferDetails(false);
-    setShareCopied(false);
+    setSharePayload(null);
     setPinStatus(null);
   }, [product.id]);
 
@@ -322,27 +324,8 @@ export function ProductDetailPage({
     onBuyNow(product, size, quantity);
   };
 
-  const handleShare = async () => {
-    const shareUrl = `${window.location.origin}${window.location.pathname}#product=${encodeURIComponent(product.id)}`;
-    try {
-      if (navigator.share) {
-        await navigator.share({
-          title: `${product.title} · KAJU COLLECTION`,
-          text: `${product.title} — ${formatINR(product.offerPrice)} at KAJU COLLECTION`,
-          url: shareUrl,
-        });
-        return;
-      }
-    } catch {
-      // Fallback to clipboard copy
-    }
-    try {
-      await navigator.clipboard.writeText(shareUrl);
-      setShareCopied(true);
-      window.setTimeout(() => setShareCopied(false), 2000);
-    } catch {
-      // Ignore clipboard failures
-    }
+  const handleShare = () => {
+    setSharePayload(buildProductSharePayload(product, reviews));
   };
 
   const renderShowcaseCard = (item: Product) => {
@@ -421,9 +404,12 @@ export function ProductDetailPage({
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onSelectProduct(item)}
+        <a
+          href={`/?product=${encodeURIComponent(item.id)}`}
+          onClick={(e) => {
+            e.preventDefault();
+            onSelectProduct(item);
+          }}
           className="p-2.5 sm:p-3 text-left flex-1 flex flex-col gap-1 cursor-pointer focus-visible:outline-none"
         >
           <h3 className="text-xs sm:text-[13px] font-medium text-gray-800 group-hover:text-[#9f2089] line-clamp-2 leading-snug">
@@ -469,7 +455,7 @@ export function ProductDetailPage({
             <ShieldCheck className="w-3 h-3 text-[#038D63] shrink-0" aria-hidden="true" />
             <span>Quality Certified</span>
           </span>
-        </button>
+        </a>
       </article>
     );
   };
@@ -481,29 +467,38 @@ export function ProductDetailPage({
         aria-label="Breadcrumb"
         className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-3 pb-2 text-xs text-gray-500 flex items-center gap-1.5 overflow-x-auto no-scrollbar whitespace-nowrap"
       >
-        <button
-          type="button"
-          onClick={() => onNavigateHome('all')}
+        <a
+          href="/"
+          onClick={(e) => {
+            e.preventDefault();
+            onNavigateHome('all');
+          }}
           className="text-[#9f2089] hover:underline font-medium cursor-pointer shrink-0"
         >
           Home
-        </button>
+        </a>
         <span aria-hidden="true">/</span>
-        <button
-          type="button"
-          onClick={() => onNavigateHome('all')}
+        <a
+          href="/"
+          onClick={(e) => {
+            e.preventDefault();
+            onNavigateHome('all');
+          }}
           className="text-[#9f2089] hover:underline font-medium cursor-pointer shrink-0"
         >
           Products
-        </button>
+        </a>
         <span aria-hidden="true">/</span>
-        <button
-          type="button"
-          onClick={() => onNavigateHome(product.category)}
+        <a
+          href={`/?category=${encodeURIComponent(product.category)}`}
+          onClick={(e) => {
+            e.preventDefault();
+            onNavigateHome(product.category);
+          }}
           className="text-[#9f2089] hover:underline font-medium cursor-pointer shrink-0"
         >
           {product.category}
-        </button>
+        </a>
         <span aria-hidden="true">/</span>
         <span className="text-gray-700 font-medium truncate max-w-[200px] sm:max-w-md">
           {product.title}
@@ -611,14 +606,10 @@ export function ProductDetailPage({
                       <button
                         type="button"
                         onClick={handleShare}
-                        aria-label="Share product"
-                        className="w-9 h-9 rounded-full bg-white/95 hover:bg-white shadow-sm border border-gray-200 flex items-center justify-center text-gray-700 cursor-pointer"
+                        aria-label="Share product with photo, rating and description"
+                        className="w-9 h-9 rounded-full bg-white/95 hover:bg-white shadow-sm border border-gray-200 flex items-center justify-center text-gray-700 hover:text-[#9f2089] cursor-pointer"
                       >
-                        {shareCopied ? (
-                          <Check className="w-4 h-4 text-[#038D63]" />
-                        ) : (
-                          <Share2 className="w-4 h-4" />
-                        )}
+                        <Share2 className="w-4 h-4" />
                       </button>
                     </div>
 
@@ -1065,13 +1056,23 @@ export function ProductDetailPage({
                 </div>
               )}
 
-              <p className="text-[11px] text-gray-500 pt-1">
-                Sold by{' '}
-                <span className="font-semibold text-gray-700">
-                  KAJU COLLECTION
-                </span>{' '}
-                · Ships from India · 7-day return policy
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <p className="text-[11px] text-gray-500">
+                  Sold by{' '}
+                  <span className="font-semibold text-gray-700">
+                    KAJU COLLECTION
+                  </span>{' '}
+                  · Ships from India · 7-day return policy
+                </p>
+                <button
+                  type="button"
+                  onClick={handleShare}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#f2c6ea] bg-[#fdf2fa] hover:bg-[#fae3f4] text-[#9f2089] text-xs font-bold cursor-pointer transition-colors"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>Share Dress</span>
+                </button>
+              </div>
             </div>
 
             {/* Highlights Card */}
@@ -1328,6 +1329,11 @@ export function ProductDetailPage({
           </button>
         </div>
       </div>
+
+      <ShareSheetModal
+        payload={sharePayload}
+        onClose={() => setSharePayload(null)}
+      />
     </div>
   );
 }

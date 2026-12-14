@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   getRedirectResult,
   onAuthStateChanged,
@@ -21,28 +29,56 @@ import {
   CheckCircle2,
   ExternalLink,
   Mail,
+  Share2,
   Truck,
   X,
   XCircle,
 } from 'lucide-react';
-import { AdminPanel } from './components/AdminPanel';
-import { AuthModal } from './components/AuthModal';
 import { BannerSection } from './components/BannerSection';
 import { CategoryFilterBar } from './components/CategoryFilterBar';
-import { CheckoutPage } from './components/CheckoutPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AppView, Header } from './components/Header';
-import { OrderHistoryList } from './components/OrderHistoryList';
-import { PolicyKey, PolicyModal } from './components/PolicyModal';
+import type { PolicyKey } from './components/PolicyModal';
 import { ProductCard } from './components/ProductCard';
-import { ProductDetailPage } from './components/ProductDetailPage';
-import { ProductQuickViewModal } from './components/ProductQuickViewModal';
 import { ShoppingBagDrawer } from './components/ShoppingBagDrawer';
 import { SizeSelectModal } from './components/SizeSelectModal';
 import { SortBar } from './components/SortBar';
 import { SplashScreen } from './components/SplashScreen';
 import { TrustStrip } from './components/TrustStrip';
 import { WishlistDrawer } from './components/WishlistDrawer';
+
+const AdminPanel = lazy(() =>
+  import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel }))
+);
+const AuthModal = lazy(() =>
+  import('./components/AuthModal').then((m) => ({ default: m.AuthModal }))
+);
+const CheckoutPage = lazy(() =>
+  import('./components/CheckoutPage').then((m) => ({ default: m.CheckoutPage }))
+);
+const OrderHistoryList = lazy(() =>
+  import('./components/OrderHistoryList').then((m) => ({
+    default: m.OrderHistoryList,
+  }))
+);
+const PolicyModal = lazy(() =>
+  import('./components/PolicyModal').then((m) => ({ default: m.PolicyModal }))
+);
+const ProductDetailPage = lazy(() =>
+  import('./components/ProductDetailPage').then((m) => ({
+    default: m.ProductDetailPage,
+  }))
+);
+const ProductQuickViewModal = lazy(() =>
+  import('./components/ProductQuickViewModal').then((m) => ({
+    default: m.ProductQuickViewModal,
+  }))
+);
+const ShareSheetModal = lazy(() =>
+  import('./components/ShareSheetModal').then((m) => ({
+    default: m.ShareSheetModal,
+  }))
+);
 import {
   auth,
   buildFirestoreErrorInfo,
@@ -80,6 +116,9 @@ import {
   triggerAdminNewOrderAlert,
   unlockAdminAudio,
 } from './utils/adminAlerts';
+import { initAnalyticsAndVerification } from './utils/analytics';
+import { updateDynamicSeo } from './utils/seo';
+import { buildStoreSharePayload, SharePayload } from './utils/share';
 
 const BAG_STORAGE_KEY = 'kaju_collection_bag_v1';
 const WISHLIST_STORAGE_KEY = 'kaju_collection_wishlist_v1';
@@ -112,14 +151,41 @@ interface SeenOrderSnapshot {
   historyCount: number;
 }
 
-function getProductIdFromHash(hash: string): string | null {
-  if (!hash.startsWith('#product=')) return null;
-  const raw = hash.slice('#product='.length);
-  try {
-    return decodeURIComponent(raw) || null;
-  } catch {
-    return raw || null;
+function isKnownRootPath(pathname: string): boolean {
+  return pathname === '' || pathname === '/' || pathname === '/index.html';
+}
+
+function shouldSkipSplashOnInitialLoad(): boolean {
+  if (typeof window === 'undefined') {
+    return false;
   }
+  try {
+    return Boolean(
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    );
+  } catch {
+    return false;
+  }
+}
+
+function getProductIdFromLocation(hash: string, search = ''): string | null {
+  if (hash.startsWith('#product=')) {
+    const raw = hash.slice('#product='.length);
+    try {
+      return decodeURIComponent(raw) || null;
+    } catch {
+      return raw || null;
+    }
+  }
+  if (search) {
+    try {
+      const qVal = new URLSearchParams(search).get('product');
+      if (qVal) return qVal.trim() || null;
+    } catch {
+      // Ignore malformed search query
+    }
+  }
+  return null;
 }
 
 function StorefrontApp() {
@@ -137,17 +203,25 @@ function StorefrontApp() {
   const [selectedProductId, setSelectedProductId] = useState<string | null>(
     () => {
       if (strictLoggedOutRef.current) return null;
-      return getProductIdFromHash(window.location.hash);
+      return getProductIdFromLocation(
+        window.location.hash,
+        window.location.search
+      );
     }
   );
   const [selectedProductSnapshot, setSelectedProductSnapshot] =
     useState<Product | null>(null);
 
   const [currentView, setCurrentView] = useState<AppView>(() => {
+    if (!isKnownRootPath(window.location.pathname)) {
+      return 'not_found';
+    }
     if (strictLoggedOutRef.current) {
       return 'storefront';
     }
-    if (getProductIdFromHash(window.location.hash)) {
+    if (
+      getProductIdFromLocation(window.location.hash, window.location.search)
+    ) {
       return 'product';
     }
     return window.location.hash === '#admin'
@@ -161,7 +235,9 @@ function StorefrontApp() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [, setProfileVersion] = useState(0);
-  const [showSplash, setShowSplash] = useState(true);
+  const [showSplash, setShowSplash] = useState(
+    () => !shouldSkipSplashOnInitialLoad()
+  );
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'signup'>('login');
@@ -190,11 +266,28 @@ function StorefrontApp() {
     string | null
   >(null);
 
-  const [selectedCategory, setSelectedCategory] = useState<string>('all');
-  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [selectedCategory, setSelectedCategory] = useState<string>(() => {
+    try {
+      return (
+        new URLSearchParams(window.location.search).get('category')?.trim() ||
+        'all'
+      );
+    } catch {
+      return 'all';
+    }
+  });
+  const [searchQuery, setSearchQuery] = useState<string>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('q')?.trim() || '';
+    } catch {
+      return '';
+    }
+  });
   const [sortBy, setSortBy] = useState<SortOption>('relevance');
   const [footerLogoFailed, setFooterLogoFailed] = useState(false);
   const [activePolicy, setActivePolicy] = useState<PolicyKey | null>(null);
+  const [storeSharePayload, setStoreSharePayload] =
+    useState<SharePayload | null>(null);
 
   const [bagItems, setBagItems] = useState<CartItem[]>(() => {
     try {
@@ -350,25 +443,7 @@ function StorefrontApp() {
   }, [applyStrictLoggedOutCleanup]);
 
   useEffect(() => {
-    const canonicalHref = window.location.origin + window.location.pathname;
-    let canonicalLink = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
-    if (!canonicalLink) {
-      canonicalLink = document.createElement('link');
-      canonicalLink.rel = 'canonical';
-      document.head.appendChild(canonicalLink);
-    }
-    canonicalLink.href = canonicalHref;
-
-    let ogUrlMeta = document.querySelector<HTMLMetaElement>('meta[property="og:url"]');
-    if (!ogUrlMeta) {
-      ogUrlMeta = document.createElement('meta');
-      ogUrlMeta.setAttribute('property', 'og:url');
-      document.head.appendChild(ogUrlMeta);
-    }
-    ogUrlMeta.content = canonicalHref;
-  }, []);
-
-  useEffect(() => {
+    initAnalyticsAndVerification();
     testConnection();
     getRedirectResult(auth).catch(() => {});
     const unsubAuth = onAuthStateChanged(auth, (nextUser) => {
@@ -427,7 +502,14 @@ function StorefrontApp() {
 
   useEffect(() => {
     const syncViewFromLocation = () => {
-      const productHashId = getProductIdFromHash(window.location.hash);
+      if (!isKnownRootPath(window.location.pathname)) {
+        setCurrentView('not_found');
+        return;
+      }
+      const productHashId = getProductIdFromLocation(
+        window.location.hash,
+        window.location.search
+      );
       const requestedView: AppView =
         window.location.hash === '#admin'
           ? 'admin'
@@ -1287,6 +1369,24 @@ function StorefrontApp() {
     );
   }, [products, selectedProductId, selectedProductSnapshot]);
 
+  useEffect(() => {
+    updateDynamicSeo({
+      currentView,
+      activeProduct: liveSelectedProduct,
+      products,
+      reviews: allReviews,
+      selectedCategory,
+      searchQuery,
+    });
+  }, [
+    currentView,
+    liveSelectedProduct,
+    products,
+    allReviews,
+    selectedCategory,
+    searchQuery,
+  ]);
+
   const wishlistIds = useMemo(
     () => new Set(wishlistItems.map((item) => item.id)),
     [wishlistItems]
@@ -1344,7 +1444,13 @@ function StorefrontApp() {
             : view === 'product' && selectedProductId
               ? `#product=${encodeURIComponent(selectedProductId)}`
               : '';
-    if (window.location.hash !== targetHash) {
+    if (!isKnownRootPath(window.location.pathname)) {
+      try {
+        window.history.pushState({ view }, '', `/${targetHash}`);
+      } catch {
+        window.location.hash = targetHash;
+      }
+    } else if (window.location.hash !== targetHash) {
       window.location.hash = targetHash;
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1527,7 +1633,10 @@ function StorefrontApp() {
             setShowSplash(false);
             if (
               !(window.location.hash === '#admin' && isAdminEmail(auth.currentUser)) &&
-              !window.location.hash.startsWith('#product=')
+              !getProductIdFromLocation(
+                window.location.hash,
+                window.location.search
+              )
             ) {
               setCurrentView('storefront');
               const cleanUrl = window.location.pathname + window.location.search;
@@ -1582,7 +1691,43 @@ function StorefrontApp() {
       )}
 
       <main className="flex-1">
-        {currentView === 'admin' ? (
+        <Suspense
+          fallback={
+            <div className="max-w-7xl mx-auto px-4 py-12 text-center text-sm text-gray-500">
+              Loading...
+            </div>
+          }
+        >
+        {currentView === 'not_found' ? (
+          <section className="max-w-xl mx-auto px-4 py-16 text-center space-y-5">
+            <div className="bg-white border border-gray-200 rounded-2xl p-8 sm:p-10 shadow-xs space-y-4">
+              <p className="text-xs font-extrabold uppercase tracking-widest text-[#9f2089]">
+                Error 404
+              </p>
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-gray-900">
+                Page Not Found
+              </h1>
+              <p className="text-sm text-gray-600 leading-relaxed">
+                The page you requested does not exist or may have been moved.
+                Explore our curated women&apos;s Kurtis, Sarees, Gowns, and
+                festive dresses.
+              </p>
+              <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+                <a
+                  href="/"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    handleResetFilters();
+                    handleNavigate('storefront');
+                  }}
+                  className="inline-block px-5 py-2.5 text-sm font-bold text-white bg-[#9f2089] hover:bg-[#821970] rounded-md transition-colors cursor-pointer"
+                >
+                  Back to Home Storefront
+                </a>
+              </div>
+            </div>
+          </section>
+        ) : currentView === 'admin' ? (
           <AdminPanel
             user={user}
             authReady={authReady}
@@ -1773,6 +1918,7 @@ function StorefrontApp() {
             </div>
           </>
         )}
+        </Suspense>
       </main>
 
       <footer className="border-t border-gray-200 bg-white pt-10 pb-7">
@@ -1816,16 +1962,17 @@ function StorefrontApp() {
               </h3>
               <ul className="space-y-2 text-xs text-gray-600">
                 <li>
-                  <button
-                    type="button"
-                    onClick={() => {
+                  <a
+                    href="/"
+                    onClick={(e) => {
+                      e.preventDefault();
                       handleResetFilters();
                       handleNavigate('storefront');
                     }}
                     className="hover:text-[#9f2089] hover:underline transition-colors cursor-pointer"
                   >
                     All Women&apos;s Dresses
-                  </button>
+                  </a>
                 </li>
                 <li>
                   <button
@@ -1861,6 +2008,16 @@ function StorefrontApp() {
                     className="hover:text-[#9f2089] hover:underline transition-colors cursor-pointer"
                   >
                     Shopping Cart
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => setStoreSharePayload(buildStoreSharePayload())}
+                    className="inline-flex items-center gap-1.5 font-semibold text-[#9f2089] hover:underline transition-colors cursor-pointer"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>Share Store on Social Media</span>
                   </button>
                 </li>
               </ul>
@@ -1980,6 +2137,10 @@ function StorefrontApp() {
                   <img
                     src="https://i.postimg.cc/XY6j7ScQ/Chat-GPTImage-Jun1202609-32-48PM.png"
                     alt="Codeweave Technology logo"
+                    width={20}
+                    height={20}
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     onError={() => setFooterLogoFailed(true)}
                     className="w-5 h-5 rounded-full object-cover border border-gray-200 group-hover:border-[#f2c6ea] shrink-0 transition-colors"
@@ -1999,35 +2160,52 @@ function StorefrontApp() {
         </div>
       </footer>
 
-      <AuthModal
-        isOpen={authModalOpen}
-        onClose={() => {
-          setAuthModalOpen(false);
-          setAuthCloseOnSuccess(false);
-        }}
-        user={user}
-        initialTab="auth"
-        initialMode={authModalMode}
-        closeOnAuthSuccess={authCloseOnSuccess}
-        onOpenAdminPanel={() => handleNavigate('admin')}
-        onOpenOrderHistory={() => handleNavigate('orders')}
-        onSignOut={handleGlobalLogout}
-        onProfileUpdated={() => setProfileVersion((v) => v + 1)}
-      />
+      <Suspense fallback={null}>
+        {authModalOpen && (
+          <AuthModal
+            isOpen={authModalOpen}
+            onClose={() => {
+              setAuthModalOpen(false);
+              setAuthCloseOnSuccess(false);
+            }}
+            user={user}
+            initialTab="auth"
+            initialMode={authModalMode}
+            closeOnAuthSuccess={authCloseOnSuccess}
+            onOpenAdminPanel={() => handleNavigate('admin')}
+            onOpenOrderHistory={() => handleNavigate('orders')}
+            onSignOut={handleGlobalLogout}
+            onProfileUpdated={() => setProfileVersion((v) => v + 1)}
+          />
+        )}
 
-      <ProductQuickViewModal
-        product={liveQuickViewProduct}
-        reviews={allReviews}
-        isWishlisted={
-          liveQuickViewProduct
-            ? wishlistIds.has(liveQuickViewProduct.id)
-            : false
-        }
-        onClose={() => setQuickViewProduct(null)}
-        onToggleWishlist={handleToggleWishlist}
-        onAddToBag={handleAddAndGoToCheckout}
-        onBuyNow={handleAddAndGoToCheckout}
-      />
+        {liveQuickViewProduct && (
+          <ProductQuickViewModal
+            product={liveQuickViewProduct}
+            reviews={allReviews}
+            isWishlisted={wishlistIds.has(liveQuickViewProduct.id)}
+            onClose={() => setQuickViewProduct(null)}
+            onToggleWishlist={handleToggleWishlist}
+            onAddToBag={handleAddAndGoToCheckout}
+            onBuyNow={handleAddAndGoToCheckout}
+          />
+        )}
+
+        {activePolicy && (
+          <PolicyModal
+            activePolicy={activePolicy}
+            onSelectPolicy={setActivePolicy}
+            onClose={() => setActivePolicy(null)}
+          />
+        )}
+
+        {storeSharePayload && (
+          <ShareSheetModal
+            payload={storeSharePayload}
+            onClose={() => setStoreSharePayload(null)}
+          />
+        )}
+      </Suspense>
 
       <WishlistDrawer
         isOpen={wishlistOpen}
@@ -2058,12 +2236,6 @@ function StorefrontApp() {
         product={sizePromptState?.product ?? null}
         onClose={() => setSizePromptState(null)}
         onConfirmSize={handleConfirmSizePrompt}
-      />
-
-      <PolicyModal
-        activePolicy={activePolicy}
-        onSelectPolicy={setActivePolicy}
-        onClose={() => setActivePolicy(null)}
       />
 
       {/* Live Notifications (Admin Incoming Orders + Customer Delivery Updates) */}

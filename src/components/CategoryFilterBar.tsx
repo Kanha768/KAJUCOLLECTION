@@ -23,9 +23,12 @@ export function CategoryFilterBar({
       <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-3">
         <div className="flex items-start gap-4 sm:gap-6 overflow-x-auto no-scrollbar">
           {/* All Collections */}
-          <button
-            type="button"
-            onClick={() => onSelectCategory('all')}
+          <a
+            href="/"
+            onClick={(e) => {
+              e.preventDefault();
+              onSelectCategory('all');
+            }}
             className="flex flex-col items-center gap-1.5 min-w-[72px] shrink-0 group cursor-pointer focus-visible:outline-none"
           >
             <span
@@ -46,7 +49,7 @@ export function CategoryFilterBar({
             >
               All Collections
             </span>
-          </button>
+          </a>
 
           {/* Firestore Categories */}
           {categories.map((cat) => {
@@ -55,10 +58,13 @@ export function CategoryFilterBar({
               cat.name.trim().toLowerCase();
 
             return (
-              <button
+              <a
                 key={cat.id}
-                type="button"
-                onClick={() => onSelectCategory(cat.name)}
+                href={`/?category=${encodeURIComponent(cat.name)}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  onSelectCategory(cat.name);
+                }}
                 className="flex flex-col items-center gap-1.5 min-w-[72px] max-w-[92px] shrink-0 group cursor-pointer focus-visible:outline-none"
               >
                 <span
@@ -70,7 +76,7 @@ export function CategoryFilterBar({
                 >
                   <ResilientImage
                     src={cat.imageUrl}
-                    alt={cat.name}
+                    alt={`${cat.name} women's dress collection`}
                     fallbackLabel={cat.name}
                     className="w-full h-full object-cover"
                   />
@@ -84,7 +90,7 @@ export function CategoryFilterBar({
                 >
                   {cat.name}
                 </span>
-              </button>
+              </a>
             );
           })}
         </div>

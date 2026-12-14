@@ -35,11 +35,11 @@ export function SortBar({
     >
       <div className="bg-white border border-gray-200 rounded-xl p-3.5 sm:px-5 sm:py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
-          <h2 className="text-base sm:text-lg font-bold text-gray-900">
+          <h1 className="text-base sm:text-lg font-bold text-gray-900">
             {selectedCategory.toLowerCase() === 'all'
               ? 'All Collections'
               : selectedCategory}
-          </h2>
+          </h1>
           <span className="text-xs sm:text-sm text-gray-500 tabular-nums">
             · {resultCount} {resultCount === 1 ? 'Product' : 'Products'}
           </span>

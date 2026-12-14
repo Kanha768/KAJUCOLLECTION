@@ -101,9 +101,9 @@ export function SplashScreen({ onComplete }: SplashScreenProps) {
         </div>
 
         {/* 3D Perspective Brand Wordmark */}
-        <h1 className="animate-kaju-rise-3d-1 font-display text-4xl sm:text-5xl font-bold tracking-[0.06em] text-[#9f2089] leading-tight text-balance">
+        <p className="animate-kaju-rise-3d-1 font-display text-4xl sm:text-5xl font-bold tracking-[0.06em] text-[#9f2089] leading-tight text-balance">
           KAJU COLLECTION
-        </h1>
+        </p>
 
         {/* Hairline Divider */}
         <div

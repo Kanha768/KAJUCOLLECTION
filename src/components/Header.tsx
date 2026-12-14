@@ -19,7 +19,13 @@ import {
   getUserPhotoUrl,
 } from '../utils/format';
 
-export type AppView = 'storefront' | 'orders' | 'admin' | 'checkout' | 'product';
+export type AppView =
+  | 'storefront'
+  | 'orders'
+  | 'admin'
+  | 'checkout'
+  | 'product'
+  | 'not_found';
 
 interface HeaderProps {
   currentView: AppView;
@@ -108,13 +114,16 @@ export function Header({
               <Menu className="w-6 h-6" aria-hidden="true" />
             </button>
 
-            <button
-              type="button"
-              onClick={() => onNavigate('storefront')}
+            <a
+              href="/"
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigate('storefront');
+              }}
               className="text-base sm:text-2xl font-extrabold tracking-tight text-[#9f2089] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#9f2089] rounded-sm"
             >
               KAJU COLLECTION
-            </button>
+            </a>
           </div>
 
           {/* Center: Prominent Search Bar (Desktop & Tablet) */}

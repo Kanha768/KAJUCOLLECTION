@@ -62,9 +62,9 @@ export function BannerSection({
             <span className="inline-block w-fit px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider bg-[#9f2089] text-white rounded-sm mb-3">
               Lowest Wholesale Prices
             </span>
-            <h1 className="text-2xl sm:text-4xl lg:text-5xl font-bold text-white leading-tight [text-wrap:balance]">
+            <h2 className="text-2xl sm:text-4xl lg:text-5xl font-bold text-white leading-tight [text-wrap:balance]">
               Trending Kurtis, Gowns &amp; Ethnic Dresses
-            </h1>
+            </h2>
             <p className="text-xs sm:text-sm text-white/90 mt-2 hidden sm:block">
               Curated boutique styles with Free Delivery across India and Cash on Delivery.
             </p>
@@ -128,9 +128,9 @@ export function BannerSection({
                     ? slide.banner.targetCategory
                     : 'Featured Offer'}
                 </span>
-                <h1 className="text-2xl sm:text-4xl lg:text-5xl font-bold text-white leading-tight [text-wrap:balance]">
+                <h2 className="text-2xl sm:text-4xl lg:text-5xl font-bold text-white leading-tight [text-wrap:balance]">
                   {slide.banner.title}
-                </h1>
+                </h2>
                 <div className="mt-4">
                   <span className="inline-flex items-center gap-2 px-4 sm:px-5 py-2 sm:py-2.5 text-xs sm:text-sm font-semibold bg-white text-[#9f2089] rounded-md group-hover:bg-[#fdf2fa] transition-colors">
                     <span>

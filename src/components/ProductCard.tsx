@@ -78,19 +78,22 @@ export const ProductCard = memo(function ProductCard({
     <article className="kaju-product-tile group bg-white border-0 sm:border sm:border-gray-200 rounded-none sm:rounded-xl overflow-hidden flex flex-col transition-shadow duration-200 sm:hover:shadow-md">
       {/* Product Image */}
       <div className="relative aspect-[4/4.6] sm:aspect-[3/4] w-full bg-white sm:bg-[#F5F5F7] overflow-hidden">
-        <button
-          type="button"
-          onClick={() => onQuickView(product)}
+        <a
+          href={`/?product=${encodeURIComponent(product.id)}`}
+          onClick={(e) => {
+            e.preventDefault();
+            onQuickView(product);
+          }}
           aria-label={`View ${product.title}`}
           className="block w-full h-full text-left cursor-pointer focus-visible:outline-none"
         >
           <ResilientImage
             src={activeImage}
-            alt={product.title}
+            alt={`${product.title}${product.category ? ` — ${product.category}` : ''} at KAJU COLLECTION`}
             fallbackLabel={product.title}
             className="w-full h-full object-cover object-top sm:transition-transform sm:duration-300 sm:group-hover:scale-[1.03]"
           />
-        </button>
+        </a>
 
         {/* Top-Left Out of Stock / Desktop Discount Tag */}
         {outOfStock ? (
@@ -180,10 +183,13 @@ export const ProductCard = memo(function ProductCard({
 
       {/* Product Details */}
       <div className="px-2.5 pt-2 pb-3 sm:p-3.5 flex-1 flex flex-col">
-        <button
-          type="button"
-          onClick={() => onQuickView(product)}
-          className="text-left w-full cursor-pointer focus-visible:outline-none"
+        <a
+          href={`/?product=${encodeURIComponent(product.id)}`}
+          onClick={(e) => {
+            e.preventDefault();
+            onQuickView(product);
+          }}
+          className="text-left w-full cursor-pointer focus-visible:outline-none block"
         >
           {/* Title: clean single-line ellipsis on mobile, 2-line on desktop */}
           <h3 className="text-[13px] sm:text-sm font-normal sm:font-medium text-gray-600 sm:text-gray-700 hover:text-[#9f2089] leading-snug truncate sm:whitespace-normal sm:line-clamp-2 sm:min-h-[2.35rem]">
@@ -259,7 +265,7 @@ export const ProductCard = memo(function ProductCard({
               </span>
             )}
           </div>
-        </button>
+        </a>
 
         {/* Desktop Add to Cart (size picker appears on click) */}
         <div className="hidden sm:block mt-auto pt-3">
